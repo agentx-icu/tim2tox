@@ -32,7 +32,7 @@ tim2tox/auto_tests/
 ├── test/
 │   ├── test_helper.dart            # Test helpers (TestNode, waitUntil, TestScenario)
 │   ├── test_fixtures.dart          # Test data / mocks
-│   ├── scenarios/                  # Business scenarios (74 files: 73 mode-aware + 1 virtual-clock smoke)
+│   ├── scenarios/                  # Protocol scenarios and virtual-clock smoke
 │   │   ├── scenario_sdk_init_test.dart               # Each scenario is a single mode-aware file:
 │   │   ├── scenario_login_test.dart                  # runs wall-clock by default, virtual under
 │   │   ├── scenario_message_test.dart                # RUN_VIRTUAL=1 (no separate *_virtual_test.dart)
@@ -200,7 +200,7 @@ Current users of the marker:
 
 ### Phase coverage
 
-All scenario files run under both modes — wall-clock by default, virtual under `RUN_VIRTUAL=1`. Phase 13 (Binary Replacement) and Phase 14 (unit_tests) do not depend on Tox protocol timers, so virtual mode is a no-op for them.
+Mode-aware scenarios use wall-clock time by default and virtual time under `RUN_VIRTUAL=1`. Files ending in `_wall_clock_test.dart` are filed under their own names in both modes. The NGC cold-restart scenario uses real time to exercise the production SDK's background iteration and rejoin workers. Phase 13 (Binary Replacement) and Phase 14 (unit_tests) do not depend on Tox protocol timers.
 
 ### About flakes
 
@@ -211,6 +211,10 @@ Virtual-mode stability matches wall-clock — it does **not** fix Tox-protocol-l
 See [VIRTUAL_CLOCK.md](VIRTUAL_CLOCK.md) (core API, `*Virtual` replacement table, canonical `setUpAll` template, group-invite retry pattern, performance numbers, C++ internals).
 
 ## Running tests
+
+From the checkout root, run `./build_ffi.sh` before starting the ordered runner. The runner locates and stages that native library for Flutter. This suite also requires the [patched SDK and UIKit fork](../doc/integration/INTEGRATION_OVERVIEW.md#prepare-the-sdk-and-dart-package). By default it resolves them at `../../tencent_cloud_chat_sdk` and `../../chat-uikit-flutter/tencent_cloud_chat_common` relative to `auto_tests/`. In a standalone checkout, set the paths to your local copies in `auto_tests/pubspec_overrides.yaml`.
+
+Change into `auto_tests/` for the commands below.
 
 ### All tests
 
@@ -275,7 +279,7 @@ flutter test --name "login"                # by test name
 - `ASSERTION_GUARD=0` — skip the `check_test_assertions.sh` pre-flight.
 - `RUN_NATIVE_CRASH_TESTS=0` — exclude `scenario_dht_nodes_response_api_test` from Phase 11.
 - `RETRY_COUNT=N` — re-run each failed test up to N times before declaring failure. Tests that pass on retry are still counted as passing but are listed separately in a "Flaky" section of the summary. Used by Tier 2 CI (`RETRY_COUNT=1`).
-- `SKIP_PHASES=N1,N2,...` — drop these phases from the run even if they were otherwise selected (or implied by "all phases"). Used by Tier 3 nightly to skip Phase 11 (which is reserved for Tier 4).
+- `SKIP_PHASES=N1,N2,...` — drop these phases from the run even if they were otherwise selected (or implied by "all phases").
 
 ## Local smoke (Tier 1)
 
@@ -292,11 +296,16 @@ Three GitHub Actions workflows live in `toxee/.github/workflows/`. Virtual-clock
 
 | Tier | Workflow                  | Trigger                                                       | Mode                  | Phases             | Runner               | Budget |
 |------|---------------------------|---------------------------------------------------------------|-----------------------|--------------------|----------------------|--------|
-| 2    | `auto_tests.yml`          | every PR + push to `main` / `master`                          | virtual, `RETRY_COUNT=1` | 1–8, 10, 12–14   | ubuntu               | 30 min |
-| 3    | `auto_tests_nightly.yml`  | cron `02:00 UTC` + `workflow_dispatch`                        | wall-clock            | 1–10, 12–14 (Phase 11 skipped via `SKIP_PHASES=11`) | ubuntu | 90 min |
-| 4    | `auto_tests_full.yml`     | `workflow_dispatch`, PR label `ci:full`, push to `release/**` | wall-clock            | 1–14 (full, incl. 11) | ubuntu + macOS matrix | 120 min |
+| 2 | `auto_tests.yml` | PRs and pushes to the default branches | virtual, `RETRY_COUNT=1` | 1–10, 12–14 | Ubuntu | 90 min |
+| 3 | `auto_tests_nightly.yml` | Mondays at 02:00 UTC and manual dispatch | wall-clock | 1–14 | Ubuntu | 90 min |
+| 4 | `auto_tests_full.yml` | Manual dispatch, PR label `ci:full` and the release-draft workflow | wall-clock | 1–14 | Ubuntu and macOS | 120 min |
 
-Tier 4 is the only path that exercises Phase 11 (`scenario_dht_nodes_response_api_test`, real-DHT bootstrap, LAN discovery) — keep large protocol-layer changes behind a `ci:full`-labeled PR. `tool/ci/build_tim2tox.sh` builds the FFI lib for each tier; Tiers 2/3/4 pass `--toxav --dht-bootstrap` so the suite has the same feature surface as a developer build (production app builds keep both flags off).
+Tier 3 and Tier 4 cover Phase 11, including DHT bootstrap and LAN discovery.
+The tim2tox repository also builds native FFI with ToxAV and runs CTest, the
+Dart suite and virtual phases 1–10 and 12–14 on PRs and pushes to `master`.
+Sequential mode supports retries. Bundle mode requires one worker and zero
+retries. Parallel mode requires zero retries. Outcomes skipped by Dart are
+reported as skips, and a run with zero passing files fails.
 
 ## Troubleshooting
 

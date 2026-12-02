@@ -32,7 +32,7 @@ tim2tox/auto_tests/
 ├── test/
 │   ├── test_helper.dart            # 测试辅助库（TestNode、waitUntil、TestScenario）
 │   ├── test_fixtures.dart          # 测试数据 / Mock
-│   ├── scenarios/                  # 业务场景（74 个文件：73 个 mode-aware + 1 个 virtual-clock 冒烟）
+│   ├── scenarios/                  # 协议场景和虚拟时钟冒烟
 │   │   ├── scenario_sdk_init_test.dart               # 每个场景都是单个 mode-aware 文件：
 │   │   ├── scenario_login_test.dart                  # 默认 wall-clock，RUN_VIRTUAL=1 时跑虚拟时钟
 │   │   ├── scenario_message_test.dart                # （不再有独立的 *_virtual_test.dart）
@@ -199,7 +199,7 @@ PARALLEL_WORKERS=3 ./run_tests_ordered.sh 4 10
 
 ### Phase 覆盖
 
-所有场景文件都同时支持两种模式 —— 默认 wall-clock，`RUN_VIRTUAL=1` 时跑虚拟时钟（每个文件通过 `shouldRunVirtual` 自行选择，不再有 `*_virtual_test.dart` 兄弟文件）。Phase 13（Binary Replacement）和 Phase 14（unit_tests）不依赖 Tox 协议定时器，虚拟模式对它们是 no-op。
+支持两种模式的用例默认使用真实时钟，`RUN_VIRTUAL=1` 时使用虚拟时钟。以 `_wall_clock_test.dart` 结尾的用例在两种模式的报告中都按真实时钟名称列出。NGC 冷重启用例使用真实时钟验证生产 SDK 的后台迭代与重连。Phase 13（Binary Replacement）和 Phase 14（unit_tests）不依赖 Tox 协议定时器。
 
 ### 关于 flakes
 
@@ -253,7 +253,7 @@ PARALLEL_WORKERS=3 ./run_tests_ordered.sh 4 10
 | `scenario_group_double_invite_test.dart` | 重复邀请处理 |
 | `scenario_group_state_test.dart` | 群组状态管理 |
 | `scenario_group_sync_test.dart` | 群组状态同步 |
-| `scenario_group_save_test.dart` | 群组数据保存 |
+| `scenario_group_save_wall_clock_test.dart` | NGC 群组冷重启恢复（真实时钟） |
 | `scenario_group_topic_test.dart` | 群组话题 |
 | `scenario_group_topic_revert_test.dart` | 话题回滚 |
 | `scenario_group_moderation_test.dart` | 群组管理（踢人、禁言等） |
@@ -286,7 +286,6 @@ PARALLEL_WORKERS=3 ./run_tests_ordered.sh 4 10
 #### 文件传输
 - `scenario_file_transfer_test.dart` - 文件传输
 - `scenario_file_cancel_test.dart` - 文件取消
-- `scenario_file_seek_test.dart` - 文件定位
 
 #### 网络和连接
 - `scenario_reconnect_test.dart` - 重连测试
@@ -346,13 +345,14 @@ PARALLEL_WORKERS=3 ./run_tests_ordered.sh 4 10
 ### 环境要求
 
 1. **Flutter SDK**：需要 Flutter 和 Dart SDK
-2. **Native 库**：需要编译好的 `libtim2tox_ffi.dylib`（macOS）或对应的库文件
-3. **网络连接**（可选但推荐）：某些测试需要网络连接才能正常工作
+2. **原生库**：从仓库根目录运行 `./build_ffi.sh`。顺序测试脚本会查找已构建的原生库，并为 Flutter 准备库文件。
+3. **补丁 SDK 与 UIKit**：参阅[依赖配置](../doc/integration/INTEGRATION_OVERVIEW.zh-CN.md#准备-sdk-和-dart-包)。默认路径相对于 `auto_tests/`，分别为 `../../tencent_cloud_chat_sdk` 和 `../../chat-uikit-flutter/tencent_cloud_chat_common`。独立检出时，可在 `auto_tests/pubspec_overrides.yaml` 指向本地副本。
+4. **网络连接**：部分场景需要连接实际网络。
 
 ### 安装依赖
 
 ```bash
-cd tim2tox/auto_tests
+cd auto_tests
 flutter pub get
 ```
 
@@ -452,7 +452,7 @@ test('my test', () async {
 - `ASSERTION_GUARD=0` — 跳过前置 `check_test_assertions.sh` 检查。
 - `RUN_NATIVE_CRASH_TESTS=0` — 在 Phase 11 中排除 `scenario_dht_nodes_response_api_test`。
 - `RETRY_COUNT=N` — 每个失败用例最多重跑 N 次后才判定为失败。重跑通过的用例仍计入通过，但会在汇总的 "Flaky" 段单独列出。Tier 2 CI 默认 `RETRY_COUNT=1`。
-- `SKIP_PHASES=N1,N2,...` — 即使所选范围（或"全部 phase"）包含这些 phase，也强制跳过。Tier 3 nightly 用它跳过 Phase 11（留给 Tier 4 跑）。
+- `SKIP_PHASES=N1,N2,...` — 即使所选范围（或"全部 phase"）包含这些 phase，也强制跳过。
 
 ## 本地冒烟 (Tier 1)
 
@@ -469,11 +469,15 @@ RUN_VIRTUAL=1 ./run_tests_ordered.sh 1,3,12 14
 
 | Tier | Workflow                  | 触发条件                                                       | 模式                  | Phase 范围           | Runner               | 预算   |
 |------|---------------------------|----------------------------------------------------------------|-----------------------|----------------------|----------------------|--------|
-| 2    | `auto_tests.yml`          | 每个 PR + 推送到 `main` / `master`                              | virtual, `RETRY_COUNT=1` | 1–8, 10, 12–14    | ubuntu               | 30 min |
-| 3    | `auto_tests_nightly.yml`  | cron `02:00 UTC` + `workflow_dispatch`                          | wall-clock            | 1–10, 12–14（通过 `SKIP_PHASES=11` 跳过 Phase 11） | ubuntu | 90 min |
-| 4    | `auto_tests_full.yml`     | `workflow_dispatch`、PR 标签 `ci:full`、推送到 `release/**`     | wall-clock            | 1–14（完整，含 Phase 11） | ubuntu + macOS matrix | 120 min |
+| 2 | `auto_tests.yml` | PR 及推送到默认分支 | virtual，`RETRY_COUNT=1` | 1–10、12–14 | Ubuntu | 90 分钟 |
+| 3 | `auto_tests_nightly.yml` | 每周一 02:00 UTC 及手动触发 | wall-clock | 1–14 | Ubuntu | 90 分钟 |
+| 4 | `auto_tests_full.yml` | 手动触发、PR 标签 `ci:full` 及发布草稿工作流 | wall-clock | 1–14 | Ubuntu 和 macOS | 120 分钟 |
 
-只有 Tier 4 会跑 Phase 11（`scenario_dht_nodes_response_api_test`、真实 DHT bootstrap、LAN discovery），涉及协议层大改动的 PR 请打 `ci:full` 标签触发。各 tier 都通过 `tool/ci/build_tim2tox.sh` 构建 FFI 库；Tier 2/3/4 都会传 `--toxav --dht-bootstrap`，以保证测试侧的特性面与开发构建一致（生产 App 构建两项均关）。
+Tier 3 和 Tier 4 跑 Phase 11，包含真实 DHT bootstrap 和 LAN discovery。
+tim2tox 仓库在 PR 和推送到 `master` 时也会构建启用 ToxAV 的原生 FFI，运行
+CTest、Dart 套件和虚拟时钟 Phase 1–10、12–14。顺序模式支持重试。Bundle 模式
+要求单 worker 且重试次数为零，多 worker 模式也要求零重试。Dart 跳过的用例计为
+跳过，零文件通过时整轮失败。
 
 ## 测试覆盖范围
 

@@ -6695,76 +6695,13 @@ class Tim2ToxSdkPlatform extends TencentCloudChatSdkPlatform {
         );
       }
 
-      // Get history from FfiChatService
-      // CRITICAL: If history is empty, try to load from persistence first
-      // This handles the case where history hasn't been loaded into memory yet
-      // Note: If history was cleared, the file should have been deleted,
-      // so loadHistory will return empty list if file doesn't exist
       var history = ffiService.getHistory(targetID);
-
       if (history.isEmpty) {
-        // Try to load from persistence synchronously
-        // Normalize ID if needed (for C2C conversations)
-        final normalizedId = targetID.length > 64
-            ? ffiService.normalizeToxId(targetID)
-            : targetID;
-
-        // Load from persistence (this will update the cache)
-        // If the history file was deleted by clearHistory(), loadHistory will return empty list
-        try {
-          final persistence = ffiService.messageHistoryPersistence;
-          final quitGroups = ffiService.historyPurgeGroups;
-          final loadedMessages = await persistence.loadHistory(normalizedId,
-              quitGroups: quitGroups);
-
-          if (loadedMessages.isNotEmpty) {
-            history = loadedMessages;
-            // CRITICAL: After loading from persistence, the persistence service's cache is updated
-            // FfiChatService.getHistory() reads from persistence service cache (line 1599),
-            // so it should now return the loaded messages. However, we use the loaded messages directly
-            // to avoid another lookup.
-          } else if (targetID != normalizedId) {
-            // Try original ID if normalized ID didn't work
-            final loadedMessagesOriginal =
-                await persistence.loadHistory(targetID, quitGroups: quitGroups);
-            if (loadedMessagesOriginal.isNotEmpty) {
-              history = loadedMessagesOriginal;
-            }
-          }
-
-          if (history.isEmpty) {
-            final cacheKeys = persistence.cache.keys.toList();
-            // Also check if targetID matches any cache key (with normalization)
-            // CRITICAL: Only return cached data if the history file still exists
-            // If the file was deleted (e.g., by clearHistory), don't return cached data
-            for (final key in cacheKeys) {
-              final normalizedKey =
-                  key.length > 64 ? ffiService.normalizeToxId(key) : key;
-              if (normalizedKey == normalizedId ||
-                  key == targetID ||
-                  normalizedKey == targetID) {
-                // Check if history file exists before returning cached data
-                // If file was deleted by clearHistory(), don't return cached data
-                final fileExists = await persistence.historyFileExists(key);
-                if (fileExists) {
-                  final cachedHistory = persistence.getHistory(key);
-                  if (cachedHistory.isNotEmpty) {
-                    history = cachedHistory;
-                    break;
-                  }
-                } else {
-                  // File doesn't exist, clear the cache entry to prevent stale data
-                  // This handles the case where file was deleted but cache wasn't cleared
-                  try {
-                    await persistence.clearHistory(key);
-                  } catch (e) {
-                    // Ignore errors when clearing non-existent cache
-                  }
-                }
-              }
-            }
-          }
-        } catch (e) {}
+        await ffiService.loadHistory(targetID);
+        // A send or receive can populate the cache while the first disk read
+        // is in flight. It may still be waiting for the debounced write.
+        // Explicit clears already remove cached rows, so use the live cache.
+        history = ffiService.getHistory(targetID);
       }
 
       // V2TIM ordering contract (V2TIMMessageListGetOption, tencent_cloud_chat_sdk):

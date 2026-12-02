@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.4.1)
 
 # Enable testing
 enable_testing()
+include(GoogleTest)
 
 # Find GTest without network access. Pass a local checkout through
 # FETCHCONTENT_SOURCE_DIR_GOOGLETEST or TIM2TOX_GOOGLETEST_SOURCE_DIR when GTest
@@ -115,6 +116,15 @@ if(BUILD_FFI)
     target_link_libraries(init_sdk_profile_at_rest_test PRIVATE
         tim2tox_ffi
         ${TIM2TOX_GTEST_MAIN_TARGET})
+    # Discovery launches this executable immediately after linking. On
+    # Windows, stage the linked DLL beside it for both discovery and CTest.
+    if(WIN32)
+        add_custom_command(TARGET init_sdk_profile_at_rest_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:tim2tox_ffi>"
+                "$<TARGET_FILE_DIR:init_sdk_profile_at_rest_test>"
+            VERBATIM)
+    endif()
     gtest_discover_tests(init_sdk_profile_at_rest_test)
 endif()
 add_executable(qtox_message_fragmenter_test QToxMessageFragmenterTest.cpp)
@@ -289,7 +299,6 @@ if(MSVC)
 endif()
 
 # Register tests
-include(GoogleTest)
 gtest_discover_tests(tox_util_test)
 gtest_discover_tests(v2tim_string_test)
 gtest_discover_tests(v2tim_message_test)
@@ -325,4 +334,5 @@ add_test(NAME control_path_source_regression_test
 add_test(NAME native_log_privacy_source_regression_test
     COMMAND native_log_privacy_source_regression_test)
 add_test(NAME tox_session_pin_test COMMAND tox_session_pin_test)
+set_tests_properties(tox_session_pin_test PROPERTIES TIMEOUT 60)
 add_test(NAME nat64_synthesis_test COMMAND nat64_synthesis_test)

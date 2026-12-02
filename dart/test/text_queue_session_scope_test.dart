@@ -29,11 +29,16 @@ const _peer =
 const _markerFromA = 'queued-by-session-a';
 
 void main() {
+  final configured = Platform.environment['TIM2TOX_TEST_LIBRARY'];
   final candidates = [
+    if (configured != null) File(configured).absolute,
     File('../build/ffi/libtim2tox_ffi.dylib').absolute,
     File('../build/libtim2tox_ffi.dylib').absolute,
     File('../build/ffi/libtim2tox_ffi.so').absolute,
   ];
+  if (configured != null && !File(configured).existsSync()) {
+    throw StateError('TIM2TOX_TEST_LIBRARY does not point to a file');
+  }
   final lib = candidates.firstWhere(
     (f) => f.existsSync(),
     orElse: () => candidates.first,
@@ -44,10 +49,20 @@ void main() {
     () {
       Tim2ToxFfi.setLibraryPathOverride(lib.path);
       final ffi = Tim2ToxFfi.open();
+      final profile = Directory.systemTemp.createTempSync('tim2tox-session-');
+      final profilePath = profile.path.toNativeUtf8();
+      addTearDown(() {
+        try {
+          if (ffi.isInstanceInitialized(0) == 1) ffi.uninit();
+        } finally {
+          pkgffi.calloc.free(profilePath);
+          profile.deleteSync(recursive: true);
+        }
+      });
       expect(ffi.isInstanceInitialized(0), 0);
 
       // ---- Session A -----------------------------------------------------
-      expect(ffi.init(), 1);
+      expect(ffi.initWithPath(profilePath), 1);
       // Queue a record through a producer that needs no peer: it lands in the
       // same bounded text queue every message uses.
       final saveNickname = ffi.rawLibraryForTest
@@ -66,7 +81,7 @@ void main() {
       expect(ffi.isInstanceInitialized(0), 0);
 
       // ---- Session B, same instance id -----------------------------------
-      expect(ffi.init(), 1);
+      expect(ffi.initWithPath(profilePath), 1);
       final buffer = pkgffi.calloc<dartffi.Int8>(4096);
       final seen = <String>[];
       try {

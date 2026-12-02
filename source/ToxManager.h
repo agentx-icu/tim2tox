@@ -536,6 +536,8 @@ private:
     // Accounting for the pins acquireTox() hands out. Held in its own
     // heap object so the pin's deleter never touches the ToxManager, which a
     // long-lived pin can outlive.
+    friend struct ToxManagerSaveTestAccess;
+
     struct PinState {
         std::mutex mutex;
         std::condition_variable cv;

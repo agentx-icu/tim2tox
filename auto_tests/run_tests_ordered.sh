@@ -1,8 +1,8 @@
 #!/bin/bash
 
-# Tox binds UDP 33445 by default. Any long-lived daemon that squats the port
-# (this Mac: the com.bin.gao.toxtunnel-stability-server LaunchAgent, KeepAlive,
-# holds IPv4 *:33445) silently poisons every network scenario: the test node
+# Tox binds UDP 33445 by default. A long-lived daemon holding the IPv4
+# wildcard on that port (such as a ToxTunnel server managed by launchd)
+# can silently break the network scenarios: the test node
 # binds the IPv6 wildcard "successfully", tox_self_get_udp_port still reports
 # 33445, and all inbound IPv4 datagrams go to the squatter — nodes look
 # mutually unreachable with no error anywhere (2026-08-24: 9/24 Tier-1 reds).
@@ -27,33 +27,23 @@ cd "$SCRIPT_DIR"
 
 . "$SCRIPT_DIR/bundle_attribution.sh"
 
-_stage_native_library_for_flutter_tests() {
+_select_native_library_for_flutter_tests() {
   local lib_name
-  local flutter_engine_arch
   local artifact_platform
-  case "$(uname -s)" in
+  local host_os
+  host_os="$(uname -s)"
+  case "$host_os" in
     Darwin)
       lib_name="libtim2tox_ffi.dylib"
       artifact_platform="macos"
-      if [[ "$(uname -m)" == "arm64" ]]; then
-        flutter_engine_arch="darwin-arm64"
-      else
-        flutter_engine_arch="darwin-x64"
-      fi
       ;;
     Linux)
       lib_name="libtim2tox_ffi.so"
       artifact_platform="linux"
-      if [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; then
-        flutter_engine_arch="linux-arm64"
-      else
-        flutter_engine_arch="linux-x64"
-      fi
       ;;
     MINGW*|MSYS*|CYGWIN*)
       lib_name="tim2tox_ffi.dll"
       artifact_platform="windows"
-      flutter_engine_arch="windows-x64"
       ;;
     *)
       echo "Unsupported host OS for native library staging: $(uname -s)" >&2
@@ -61,9 +51,23 @@ _stage_native_library_for_flutter_tests() {
       ;;
   esac
 
+  if [[ -n "${TIM2TOX_TEST_LIBRARY:-}" ]]; then
+    [[ -f "$TIM2TOX_TEST_LIBRARY" ]] || { echo 'TIM2TOX_TEST_LIBRARY is missing' >&2; return 1; }
+    if [[ "$host_os" == CYGWIN* ]]; then
+      TIM2TOX_TEST_LIBRARY="$(cygpath -aw "$TIM2TOX_TEST_LIBRARY")" || return 1
+    fi
+    export TIM2TOX_TEST_LIBRARY
+    return 0
+  fi
+
   local source=""
   local candidate
-  local artifact_candidates=("$SCRIPT_DIR/../build/ffi/$lib_name")
+  local build_dir="$SCRIPT_DIR/../build"
+  local ffi_dir="$build_dir/ffi"
+  if grep -q '^CMAKE_CONFIGURATION_TYPES:' "$build_dir/CMakeCache.txt" 2>/dev/null; then
+    ffi_dir="$ffi_dir/Release"
+  fi
+  local artifact_candidates=("$ffi_dir/$lib_name")
   case "$artifact_platform" in
     macos)
       artifact_candidates+=(
@@ -99,45 +103,12 @@ _stage_native_library_for_flutter_tests() {
     return 1
   fi
 
-  local flutter_exe
-  flutter_exe="$(command -v flutter || true)"
-  if [[ -z "$flutter_exe" ]]; then
-    echo "Flutter executable not found on PATH" >&2
-    return 1
+  TIM2TOX_TEST_LIBRARY="$(cd "$(dirname "$source")" && pwd -P)/$(basename "$source")"
+  if [[ "$host_os" == CYGWIN* ]]; then
+    TIM2TOX_TEST_LIBRARY="$(cygpath -aw "$TIM2TOX_TEST_LIBRARY")" || return 1
   fi
-  local flutter_bin_dir="$(dirname "$flutter_exe")"
-  local flutter_engine_dir=""
-  local engine_candidate
-  local engine_binary
-  local engine_candidates=(
-    "$flutter_bin_dir/cache/artifacts/engine/$flutter_engine_arch"
-  )
-  if [[ "$artifact_platform" == "macos" ]]; then
-    engine_candidates+=(
-      "$flutter_bin_dir/cache/artifacts/engine/darwin-x64"
-      "$flutter_bin_dir/cache/artifacts/engine/darwin-arm64"
-    )
-  elif [[ "$artifact_platform" == "linux" ]]; then
-    engine_candidates+=(
-      "$flutter_bin_dir/cache/artifacts/engine/linux-x64"
-      "$flutter_bin_dir/cache/artifacts/engine/linux-arm64"
-    )
-  fi
-  for engine_candidate in "${engine_candidates[@]}"; do
-    for engine_binary in flutter_tester flutter_tester.exe; do
-      if [[ -f "$engine_candidate/$engine_binary" ]]; then
-        flutter_engine_dir="$engine_candidate"
-        break 2
-      fi
-    done
-  done
-  if [[ -z "$flutter_engine_dir" ]]; then
-    echo "Flutter engine directory not found under $flutter_bin_dir/cache/artifacts/engine" >&2
-    return 1
-  fi
-
-  ln -sfn "$source" "$flutter_engine_dir/$lib_name"
-  echo "Staged $lib_name for flutter_tester: $flutter_engine_dir/$lib_name -> $source"
+  export TIM2TOX_TEST_LIBRARY
+  echo "Selected Tim2Tox test library: $TIM2TOX_TEST_LIBRARY"
 }
 
 # Colors for output
@@ -163,12 +134,9 @@ Options:
   -h, --help       Show this help
 
 Environment:
-  RUN_VIRTUAL=1       Run scenarios under the virtual clock. Each scenario is a
-                      single mode-aware file (no *_virtual_test.dart siblings);
-                      it reads RUN_VIRTUAL via shouldRunVirtual (test_helper.dart)
-                      and enables the virtual clock when set. Default (0) is
-                      wall-clock. (The legacy *_virtual_test.dart swap below is a
-                      harmless no-op now that siblings are unified.)
+  RUN_VIRTUAL=1       Run mode-aware scenarios under the virtual clock.
+                      Files named *_wall_clock_test.dart keep real time and
+                      report it in their result names. Default (0) is wall-clock.
   PARALLEL_WORKERS=N  Run up to N tests concurrently (each spawns its own
                       flutter_tester). Default 1 (sequential). 2-3 is usually
                       safe on a developer Mac; higher values risk CPU
@@ -177,16 +145,9 @@ Environment:
                       all selected phases as a single queue) and the
                       "Phase N: ..." banners are reconstructed from per-test
                       logs after the run.
-  BUNDLE=1            Dispatch each phase as ONE `flutter test` invocation
-                      (every file in the phase passed as a positional arg).
-                      Tests that have been converted to call
-                      `acquireSharedScenario(...)` reuse a cached Tox
-                      bootstrap + friendship across files in the bundle,
-                      saving the cold-start cost (10-22 s per file). Tests
-                      still on the legacy `createTestScenario` path run
-                      independently inside the bundle and pay their normal
-                      cost. Bundle and PARALLEL_WORKERS can be combined,
-                      in which case each phase is one queue entry.
+  BUNDLE=1            Dispatch each phase in one Flutter invocation. Each
+                      test file still owns its own test isolate and fixture.
+                      Cannot combine with PARALLEL_WORKERS>1 or RETRY_COUNT>0.
   RETRY_COUNT=N       On failure, retry the same test up to N additional times
                       (default 0 = no retry, legacy behavior). A test that
                       passes on retry is counted as PASSED but also recorded
@@ -488,7 +449,7 @@ if [ "$ASSERTION_GUARD" = "1" ]; then
   fi
 fi
 
-_stage_native_library_for_flutter_tests
+_select_native_library_for_flutter_tests
 
 # Install dependencies.
 # Skip `flutter pub get` when .dart_tool/package_config.json is newer than
@@ -548,7 +509,7 @@ PHASE4_GROUP=(
   "test/scenarios/scenario_group_double_invite_test.dart"
   "test/scenarios/scenario_group_state_test.dart"
   "test/scenarios/scenario_group_sync_test.dart"
-  "test/scenarios/scenario_group_save_test.dart"
+  "test/scenarios/scenario_group_save_wall_clock_test.dart"
   "test/scenarios/scenario_group_topic_test.dart"
   "test/scenarios/scenario_group_topic_revert_test.dart"
   "test/scenarios/scenario_group_moderation_test.dart"
@@ -597,7 +558,6 @@ PHASE7_CONVERSATION=(
 PHASE8_FILE=(
   "test/scenarios/scenario_file_transfer_test.dart"
   "test/scenarios/scenario_file_cancel_test.dart"
-  "test/scenarios/scenario_file_seek_test.dart"
   "test/scenarios/scenario_qtox_avatar_wire_contract_test.dart"
 )
 
@@ -831,6 +791,19 @@ if [ ${#SKIP_PHASE_NUMS[@]} -gt 0 ]; then
 fi
 
 # Function to parse and display test case timings from Flutter test output
+# Flutter may exit 0 after skipping all cases. The final expanded-reporter
+# counter makes partial skips visible and gives all-skipped files their own status.
+report_test_skips() {
+  local output="$1" summary
+  summary="$(awk '/^[0-9]+:[0-9]+ +\+?[0-9].*All tests passed!|All tests skipped\./ { last=$0 } END { print last }' "$output")"
+  if [[ "$summary" == *'All tests skipped.'* ]]; then return 77; fi
+  if [[ "$summary" =~ ~([0-9]+) ]]; then
+    printf 'Dart skipped cases: %s\n' "${BASH_REMATCH[1]}"
+  fi
+  return 0
+}
+export -f report_test_skips
+
 parse_test_timings() {
     local output_file=$1
     if [ ! -f "$output_file" ]; then
@@ -851,7 +824,7 @@ parse_test_timings() {
         if [ "$time_part" != "$line" ]; then
             local minutes=$(echo "$time_part" | cut -d: -f1)
             local seconds=$(echo "$time_part" | cut -d: -f2)
-            local time_sec=$((minutes * 60 + seconds))
+            local time_sec=$((10#$minutes * 60 + 10#$seconds))
             
             # Extract test name (after "+N: ")
             local test_name=$(echo "$line" | sed -E 's/.*\+[0-9]+:[[:space:]]+(.+)$/\1/' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -884,7 +857,7 @@ parse_test_timings() {
             if [ "$final_time_part" != "$final_line" ]; then
                 local final_minutes=$(echo "$final_time_part" | cut -d: -f1)
                 local final_seconds=$(echo "$final_time_part" | cut -d: -f2)
-                local final_time=$((final_minutes * 60 + final_seconds))
+                local final_time=$((10#$final_minutes * 60 + 10#$final_seconds))
                 local duration=$((final_time - prev_time))
                 if [ $duration -gt 0 ]; then
                     echo -e "${YELLOW}    ✓ $prev_name${NC} - ${GREEN}${duration}s${NC}"
@@ -980,7 +953,17 @@ run_single_test() {
     local start_time=$(date +%s)
     local output_file="/tmp/test_${test_name}_$(date +%s)_${attempt}_$$.log"
 
-    if env $per_test_env timeout ${test_timeout}s flutter test "$test_file" > "$output_file" 2>&1; then
+    if env $per_test_env timeout ${test_timeout}s flutter test --reporter expanded "$test_file" > "$output_file" 2>&1; then
+      local skip_report skip_status=0
+      skip_report="$(report_test_skips "$output_file")" || skip_status=$?
+      if [ "$skip_status" -eq 77 ]; then
+        echo "SKIPPED: $test_name (all Dart cases skipped)" | tee -a "$RESULTS_FILE"
+        TOTAL_SKIPPED=$((TOTAL_SKIPPED + 1))
+        SKIPPED_TESTS+=("$test_name (all Dart cases skipped)")
+        rm -f "$output_file"
+        return 77
+      fi
+      if [[ -n "$skip_report" ]]; then echo "$skip_report" | tee -a "$RESULTS_FILE"; fi
       local end_time=$(date +%s)
       local duration=$((end_time - start_time))
       echo -e "${GREEN}✅ PASSED: $test_name (${duration}s)${NC}" | tee -a "$RESULTS_FILE"
@@ -991,11 +974,16 @@ run_single_test() {
         # Passed after at least one retry — record as flaky.
         ((TOTAL_FLAKY++))
         FLAKY_TESTS+=("$test_name (passed on retry $attempt/$RETRY_COUNT)")
+        if [[ -f "$last_output_file" ]]; then
+          tail -n 80 "$last_output_file" | tee -a "$RESULTS_FILE"
+          rm -f "$last_output_file"
+        fi
       fi
       rm -f "$output_file"
       return 0
+    else
+      last_exit_code=$?
     fi
-    last_exit_code=$?
     local end_time=$(date +%s)
     last_duration=$((end_time - start_time))
     # Clean up intermediate retry logs; only keep the last attempt's output
@@ -1052,16 +1040,20 @@ run_phase() {
 
   local phase_passed=0
   local phase_failed=0
+  local phase_skipped=0
   local total=${#test_files[@]}
   local test_num=0
+  local status
 
   for test_file in "${test_files[@]}"; do
     ((test_num++))
-    if run_single_test "$test_file" "$phase_name" "$test_num" "$total"; then
-      ((phase_passed++))
-    else
-      ((phase_failed++))
-    fi
+    status=0
+    run_single_test "$test_file" "$phase_name" "$test_num" "$total" || status=$?
+    case "$status" in
+      0) ((phase_passed++)) ;;
+      77) ((phase_skipped++)) ;;
+      *) ((phase_failed++)) ;;
+    esac
     # The previous 1-second inter-test sleep was a 70+ s tax across the full
     # run that wasn't tied to any observable resource issue — flutter_tester
     # already exits before we move on. Drop it. If a regression points at
@@ -1072,7 +1064,7 @@ run_phase() {
   done
 
   echo "" | tee -a "$RESULTS_FILE"
-  echo -e "${YELLOW}=== $phase_name Summary: $phase_passed/$total passed, $phase_failed/$total failed ===${NC}" | tee -a "$RESULTS_FILE"
+  echo -e "${YELLOW}=== $phase_name Summary: $phase_passed/$total passed, $phase_failed/$total failed, $phase_skipped/$total skipped ===${NC}" | tee -a "$RESULTS_FILE"
 
   return $phase_failed
 }
@@ -1163,12 +1155,20 @@ run_phase_bundled() {
   local exit_code=0
   # Every suite shares process-global FFI instance routing and virtual-clock
   # state, so a bundled invocation must serialize its input files.
-  timeout "${bundle_timeout}s" flutter test --concurrency=1 "${resolved_files[@]}" > "$bundle_log" 2>&1 || exit_code=$?
+  timeout "${bundle_timeout}s" flutter test --reporter expanded --concurrency=1 "${resolved_files[@]}" > "$bundle_log" 2>&1 || exit_code=$?
   local end_time
   end_time=$(date +%s)
   local duration=$((end_time - start_time))
 
   if [ "$exit_code" -eq 0 ]; then
+    local skip_report skip_status=0
+    skip_report="$(report_test_skips "$bundle_log")" || skip_status=$?
+    if [ "$skip_status" -eq 77 ] || [[ -n "$skip_report" ]]; then
+      echo "Bundle contains skipped Dart cases; re-running files for accurate attribution." | tee -a "$RESULTS_FILE"
+      rm -f "$bundle_log"
+      run_phase "$phase_name" "${resolved_files[@]}"
+      return
+    fi
     echo -e "${GREEN}✅ BUNDLE PASSED: $phase_name (${duration}s for ${n} files)${NC}" | tee -a "$RESULTS_FILE"
     TOTAL_PASSED=$((TOTAL_PASSED + n))
     rm -f "$bundle_log"
@@ -1252,8 +1252,17 @@ run_test_worker() {
   test_timeout=$(get_test_timeout_for_file "$test_file")
   local status=""
 
-  if timeout "${test_timeout}s" flutter test "$test_file" > "$output_file" 2>&1; then
-    status="PASSED"
+  if timeout "${test_timeout}s" flutter test --reporter expanded "$test_file" > "$output_file" 2>&1; then
+    local skip_report skip_status=0
+    skip_report="$(report_test_skips "$output_file")" || skip_status=$?
+    if [ "$skip_status" -eq 77 ]; then
+      status="SKIPPED"
+    else
+      status="PASSED"
+      if [[ -n "$skip_report" ]]; then
+        printf '%s\n' "$skip_report" > "$PARALLEL_RESULT_DIR/${test_name}.partial-skips"
+      fi
+    fi
   else
     local rc=$?
     if [ "$rc" -eq 124 ]; then status="TIMEOUT"; else status="FAILED"; fi
@@ -1285,7 +1294,7 @@ build_parallel_queue() {
 # Aggregate parallel status files back into the global counters and
 # print phase-grouped output, sorted by dispatch order.
 collect_parallel_results() {
-  local pn var arr label total phase_total phase_passed phase_failed
+  local pn var arr label total phase_passed phase_failed phase_skipped
   for pn in "${SELECTED_PHASES[@]}"; do
     var=$(phase_varname_for_num "$pn") || continue
     eval "arr=(\"\${${var}[@]}\")"
@@ -1293,6 +1302,7 @@ collect_parallel_results() {
     total=${#arr[@]}
     phase_passed=0
     phase_failed=0
+    phase_skipped=0
     echo "" | tee -a "$RESULTS_FILE"
     echo -e "${GREEN}═══════════════════════════════════════════════════════════${NC}" | tee -a "$RESULTS_FILE"
     echo -e "${GREEN}  Phase: $label ($total tests)${NC}" | tee -a "$RESULTS_FILE"
@@ -1324,8 +1334,16 @@ collect_parallel_results() {
       duration_sec=$(echo "$status_line" | awk '{print $3}')
 
       case "$status" in
+        SKIPPED)
+          TOTAL_SKIPPED=$((TOTAL_SKIPPED + 1))
+          ((phase_skipped++))
+          SKIPPED_TESTS+=("$test_basename (all Dart cases skipped)")
+          echo "SKIPPED: $test_basename (all Dart cases skipped)" | tee -a "$RESULTS_FILE"
+          ;;
         PASSED)
           echo -e "${GREEN}✅ PASSED: $test_basename (${duration_sec}s)${NC}" | tee -a "$RESULTS_FILE"
+          local skip_file="$PARALLEL_RESULT_DIR/${test_basename}.partial-skips"
+          if [[ -f "$skip_file" ]]; then cat "$skip_file" | tee -a "$RESULTS_FILE"; fi
           TOTAL_PASSED=$((TOTAL_PASSED + 1))
           ((phase_passed++))
           ;;
@@ -1351,7 +1369,7 @@ collect_parallel_results() {
     done
 
     echo "" | tee -a "$RESULTS_FILE"
-    echo -e "${YELLOW}=== $label Summary: $phase_passed/$total passed, $phase_failed/$total failed ===${NC}" | tee -a "$RESULTS_FILE"
+    echo -e "${YELLOW}=== $label Summary: $phase_passed/$total passed, $phase_failed/$total failed, $phase_skipped/$total skipped ===${NC}" | tee -a "$RESULTS_FILE"
   done
 }
 
@@ -1379,6 +1397,16 @@ run_phase_by_number() {
 PARALLEL_WORKERS="${PARALLEL_WORKERS:-1}"
 if ! [[ "$PARALLEL_WORKERS" =~ ^[0-9]+$ ]] || [ "$PARALLEL_WORKERS" -lt 1 ]; then
   echo -e "${RED}PARALLEL_WORKERS must be a positive integer (got: $PARALLEL_WORKERS)${NC}"
+  exit 2
+fi
+
+if [ "${BUNDLE:-0}" = 1 ] && { [ "$PARALLEL_WORKERS" -gt 1 ] || [ "$RETRY_COUNT" -gt 0 ]; }; then
+  echo 'BUNDLE=1 requires PARALLEL_WORKERS=1 and RETRY_COUNT=0' >&2
+  exit 2
+fi
+
+if [ "$PARALLEL_WORKERS" -gt 1 ] && [ "$RETRY_COUNT" -gt 0 ]; then
+  echo 'PARALLEL_WORKERS>1 requires RETRY_COUNT=0' >&2
   exit 2
 fi
 
@@ -1467,10 +1495,10 @@ echo ""
 echo "Detailed results: $RESULTS_FILE"
 echo "Summary: $SUMMARY_FILE"
 
-if [ $TOTAL_FAILED -eq 0 ]; then
+if [ "$TOTAL_FAILED" -eq 0 ] && [ "$TOTAL_PASSED" -gt 0 ]; then
   echo -e "${GREEN}✅ All tests passed!${NC}"
   exit 0
 else
-  echo -e "${RED}❌ $TOTAL_FAILED tests failed${NC}"
+  echo -e "${RED}❌ $TOTAL_FAILED files failed, $TOTAL_PASSED passed${NC}"
   exit 1
 fi

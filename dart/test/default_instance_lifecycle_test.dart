@@ -1,6 +1,7 @@
 import 'dart:ffi' as dartffi;
 import 'dart:io';
 
+import 'package:ffi/ffi.dart' as pkgffi;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tim2tox_dart/ffi/tim2tox_ffi.dart';
 
@@ -10,10 +11,15 @@ import 'package:tim2tox_dart/ffi/tim2tox_ffi.dart';
 typedef NativeVoidPtrFn = dartffi.Void Function(dartffi.Pointer<dartffi.Void>);
 
 void main() {
+  final configured = Platform.environment['TIM2TOX_TEST_LIBRARY'];
   final candidates = [
+    if (configured != null) File(configured).absolute,
     File('../build/ffi/libtim2tox_ffi.dylib').absolute,
     File('../build/libtim2tox_ffi.dylib').absolute,
   ];
+  if (configured != null && !File(configured).existsSync()) {
+    throw StateError('TIM2TOX_TEST_LIBRARY does not point to a file');
+  }
   final lib = candidates.firstWhere(
     (f) => f.existsSync(),
     orElse: () => candidates.first,
@@ -38,11 +44,21 @@ void main() {
     () {
       Tim2ToxFfi.setLibraryPathOverride(lib.path);
       final ffi = Tim2ToxFfi.open();
+      final profile = Directory.systemTemp.createTempSync('tim2tox-session-');
+      final profilePath = profile.path.toNativeUtf8();
+      addTearDown(() {
+        try {
+          if (ffi.isInstanceInitialized(0) == 1) ffi.uninit();
+        } finally {
+          pkgffi.calloc.free(profilePath);
+          profile.deleteSync(recursive: true);
+        }
+      });
       expect(ffi.isInstanceInitialized(0), 0);
       // Detach on a non-inited instance is a tolerant no-op.
       expect(ffi.detachDefaultInstance(), 1);
 
-      expect(ffi.init(), 1);
+      expect(ffi.initWithPath(profilePath), 1);
       final epoch1 = ffi.defaultEpoch();
       expect(ffi.isInstanceInitialized(0), 1);
 
@@ -78,7 +94,7 @@ void main() {
       // Re-init mints a NEW session epoch on top of the detach bump, the
       // old flag is dead, and callbacks are registered EXACTLY ONCE (the
       // detach really unwired the previous session's listeners).
-      expect(ffi.init(), 1);
+      expect(ffi.initWithPath(profilePath), 1);
       final epoch2 = ffi.defaultEpoch();
       expect(epoch2, greaterThan(afterDetach));
       expect(ffi.detachDefaultInstance(), 0);

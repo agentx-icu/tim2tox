@@ -22,8 +22,14 @@ String? getTestLibraryPath() {
       'ffi',
       'libtim2tox_ffi.dylib',
     ),
-    // Absolute path
-    '/Users/bin.gao/chat-uikit/tim2tox/build/ffi/libtim2tox_ffi.dylib',
+    // From the repository root or auto_tests/ working directory.
+    path.join(Directory.current.path, 'build', 'ffi', 'libtim2tox_ffi.dylib'),
+    path.join(
+      Directory.current.parent.path,
+      'build',
+      'ffi',
+      'libtim2tox_ffi.dylib',
+    ),
     // Relative to test directory
     path.join(
       path.dirname(Platform.script.toFilePath()),

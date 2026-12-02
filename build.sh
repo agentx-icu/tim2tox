@@ -30,8 +30,9 @@ cmake .. \
     -DTRACE=OFF \
     -DDEBUG=OFF
 
-# Build using available CPU cores
-make -j$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+# Build with the generator selected for this directory.
+jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+cmake --build . --config Release --parallel "$jobs"
 
 # Return to original directory
 cd .. 

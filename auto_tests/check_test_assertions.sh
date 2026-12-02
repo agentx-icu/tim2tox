@@ -22,7 +22,6 @@ echo "Running assertion guard checks..."
 # Every test file must be registered in a run_tests_ordered.sh phase array, or
 # it silently never runs in ANY tier. Six files were orphaned this way until
 # 2026-08-08 (754-line message_history_persistence_test.dart among them).
-orphans=""
 is_registered_in_phase() {
   local target="$1"
   awk -v target="$target" '
@@ -30,8 +29,9 @@ is_registered_in_phase() {
       in_phase = 1
       next
     }
-    in_phase && index($0, "\"" target "\"") > 0 {
-      found = 1
+    in_phase && /^[[:space:]]*"/ {
+      split($0, fields, /"/)
+      if (fields[2] == target) found = 1
     }
     in_phase && /^[[:space:]]*\)[[:space:]]*$/ {
       in_phase = 0
@@ -40,36 +40,25 @@ is_registered_in_phase() {
   ' run_tests_ordered.sh
 }
 
-for f in test/scenarios/*_test.dart test/scenarios_binary/*_test.dart test/unit_tests/*.dart; do
-  [ -e "$f" ] || continue
-  if ! is_registered_in_phase "$f"; then
-    orphans="$orphans  $f"$'\n'
-  fi
-done
+registered_candidates="$(find test/scenarios test/scenarios_binary -type f -name '*_test.dart')"
+unit_candidates="$(find test/unit_tests -type f -name '*.dart')"
+if ! orphans="$(
+  printf '%s\n' "$registered_candidates" "$unit_candidates" |
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      if ! is_registered_in_phase "$f"; then printf '  %s\n' "$f"; fi
+    done
+)"; then
+  echo "[FAIL] Could not read the test registration list" >&2
+  exit 1
+fi
 if [ -n "$orphans" ]; then
   echo "[FAIL] Every test file is registered in a run_tests_ordered.sh phase"
-  printf '%s' "$orphans"
+  printf '%s\n' "$orphans"
   echo ""
   FAILED=1
 else
   echo "[PASS] Every test file is registered in a run_tests_ordered.sh phase"
-fi
-
-# The ordered runner spawns Flutter child processes directly, so it must stage
-# the built FFI library where flutter_tester's native loader actually searches.
-# DYLD_LIBRARY_PATH is stripped/ignored for this macOS test launch path.
-if grep -q '^_stage_native_library_for_flutter_tests()' run_tests_ordered.sh &&
-   grep -q '^_stage_native_library_for_flutter_tests$' run_tests_ordered.sh &&
-   grep -q 'flutter_engine_dir' run_tests_ordered.sh &&
-   grep -q 'flutter_tester.exe' run_tests_ordered.sh &&
-   grep -q 'linux-arm64' run_tests_ordered.sh &&
-   grep -q 'build/ci-macos/ffi' run_tests_ordered.sh &&
-   grep -q 'build/ci-windows/ffi/Release' run_tests_ordered.sh &&
-   grep -q 'ln -sfn' run_tests_ordered.sh; then
-  echo "[PASS] Ordered runner stages the native library for flutter_tester"
-else
-  echo "[FAIL] Ordered runner stages the native library for flutter_tester"
-  FAILED=1
 fi
 
 # rg is REQUIRED. Without this guard `hits=$(rg ... || true)` swallowed rg's
@@ -83,12 +72,27 @@ if ! command -v rg >/dev/null 2>&1; then
   exit 127
 fi
 
+# Each Flutter process inherits the selected path instead of sharing an SDK file.
+if rg -q '^_select_native_library_for_flutter_tests$' run_tests_ordered.sh &&
+   rg -q '^  export TIM2TOX_TEST_LIBRARY$' run_tests_ordered.sh; then
+  echo "[PASS] Ordered runner exports an explicit native library path"
+else
+  echo "[FAIL] Ordered runner does not export the native library path"
+  FAILED=1
+fi
+
 run_check() {
   local name="$1"
   local pattern="$2"
 
   local hits
-  hits=$(rg -n --pcre2 "$pattern" "${TARGETS[@]}" || true)
+  hits=$(rg -n -U --pcre2 "$pattern" "${TARGETS[@]}") || {
+    local rg_status=$?
+    if [ "$rg_status" -ne 1 ]; then
+      echo "[FAIL] $name (ripgrep exited $rg_status)"
+      return "$rg_status"
+    fi
+  }
   if [ -n "$hits" ]; then
     echo "[FAIL] $name"
     echo "$hits"
@@ -135,15 +139,15 @@ run_ratchet() {
 
 # Tautology: expect(... || true, ...)
 run_check "No tautological '|| true' in expect" \
-  "expect\\([^;\\n]*\\|\\|\\s*true"
+  "expect\\([^;]*\\|\\|\\s*true"
 
 # Tautology: expect(x == 0 || x != 0, isTrue)
 run_check "No tautological '==0 || !=0' checks in expect" \
-  "expect\\([^;\\n]*==\\s*0\\s*\\|\\|\\s*[^;\\n]*!=\\s*0"
+  "expect\\([^;]*==\\s*0\\s*\\|\\|\\s*[^;]*!=\\s*0"
 
 # Tautology: expect(x != 0 || x == 0, isTrue)
 run_check "No tautological '!=0 || ==0' checks in expect" \
-  "expect\\([^;\\n]*!=\\s*0\\s*\\|\\|\\s*[^;\\n]*==\\s*0"
+  "expect\\([^;]*!=\\s*0\\s*\\|\\|\\s*[^;]*==\\s*0"
 
 # Empty catch blocks swallow failures.
 run_check "No empty catch blocks" \
@@ -157,7 +161,7 @@ run_check "No empty catchError handlers" \
 # braces, so `catch (_) { // retry — request may have been dropped }` sails past
 # it. That comment-only form is the shape actually used in this suite, and it
 # swallows real failures exactly the same way. Ratcheted at the 2026-08-08 count.
-run_ratchet "No NEW comment-only catch blocks" 36 \
+run_ratchet "No NEW comment-only catch blocks" 29 \
   "catch\\s*\\([^\\)]*\\)\\s*\\{(?:\\s*//[^\\n]*\\n)*\\s*\\}"
 
 if [ "$FAILED" -ne 0 ]; then

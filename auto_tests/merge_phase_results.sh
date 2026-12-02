@@ -1,7 +1,7 @@
 #!/bin/bash
-# Merge phase 1–12 test results into merged_results.log and merged_summary.txt
+# Merge phase 1–14 test results into merged_results.log and merged_summary.txt
 # Usage: ./merge_phase_results.sh
-# Run after all phase agents have completed (phase1-12_results.log and phaseN_summary.txt exist)
+# Run after all phase agents have completed (phase1-14_results.log and phaseN_summary.txt exist)
 
 set -e
 
@@ -26,9 +26,12 @@ PHASE_NAMES=(
   "Phase 10: Group Extended Tests"
   "Phase 11: Network Tests"
   "Phase 12: Other Tests"
+  "Phase 13: Binary Tests"
+  "Phase 14: Unit Tests"
 )
 
 # Initialize totals
+MISSING_PHASES=()
 TOTAL_TESTS=0
 TOTAL_PASSED=0
 TOTAL_FAILED=0
@@ -37,7 +40,7 @@ declare -a FAILED_ENTRIES  # "phase_num|test_name" for grouping by phase
 
 # 1. Concatenate phase results into merged_results.log
 : > "$MERGED_LOG"
-for n in {1..12}; do
+for n in {1..14}; do
   phase_log="$MERGED_DIR/phase${n}_results.log"
   if [ -f "$phase_log" ]; then
     echo "" >> "$MERGED_LOG"
@@ -47,9 +50,10 @@ for n in {1..12}; do
 done
 
 # 2. Parse each phase summary and aggregate
-for n in {1..12}; do
+for n in {1..14}; do
   phase_summary="$MERGED_DIR/phase${n}_summary.txt"
   if [ ! -f "$phase_summary" ]; then
+    MISSING_PHASES+=("$n")
     continue
   fi
 
@@ -87,7 +91,7 @@ done
 # 3. Write merged_summary.txt
 {
   echo "═══════════════════════════════════════════════════════════"
-  echo "  Test Execution Summary (Merged from Phase 1–12)"
+  echo "  Test Execution Summary (Merged from Phase 1–14)"
   echo "═══════════════════════════════════════════════════════════"
   echo ""
   echo "Execution Date: $(date) (phases run in parallel)"
@@ -99,7 +103,7 @@ done
 
   if [ ${#FAILED_ENTRIES[@]} -gt 0 ]; then
     echo "Failed Tests (with Phase):"
-    for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    for n in {1..14}; do
       phase_tests=""
       for entry in "${FAILED_ENTRIES[@]}"; do
         phase_num="${entry%%|*}"
@@ -128,7 +132,11 @@ echo ""
 cat "$MERGED_SUMMARY"
 
 # Exit with failure if any tests failed
-if [ "$TOTAL_FAILED" -gt 0 ]; then
+if [ "${#MISSING_PHASES[@]}" -ne 0 ]; then
+  echo "Missing phase summaries: ${MISSING_PHASES[*]}" >&2
+  exit 1
+fi
+if [ "$TOTAL_FAILED" -gt 0 ] || [ "$TOTAL_PASSED" -eq 0 ]; then
   exit 1
 fi
 exit 0
