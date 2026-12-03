@@ -363,6 +363,23 @@ if [ ${#SELECTED_PHASES[@]} -eq 0 ]; then
   exit 2
 fi
 
+prepare_merged_phase_output() {
+  local phase="$1"
+  local directory="$SCRIPT_DIR/merged_results"
+  mkdir -p "$directory"
+  RESULTS_FILE="$directory/phase${phase}_results.log"
+  SUMMARY_FILE="$directory/phase${phase}_summary.txt"
+  rm -f -- "$SUMMARY_FILE" "$RESULTS_FILE"
+}
+
+# A single-phase rerun invalidates its previous evidence before skip
+# configuration or other preflight failures can exit.
+merge_slot_prepared=0
+if [ "$MERGE_MODE" = "1" ] && [ ${#SELECTED_PHASES[@]} -eq 1 ]; then
+  prepare_merged_phase_output "${SELECTED_PHASES[0]}"
+  merge_slot_prepared=1
+fi
+
 # SKIP_PHASES: comma-separated phase selectors to drop from SELECTED_PHASES.
 # Tests in skipped phases are accounted for in TOTAL_SKIPPED / SKIPPED_TESTS
 # at the apply step below (after the phase arrays are defined).
@@ -417,14 +434,10 @@ fi
 
 # Results file: use merged_results/ only when exactly one phase is selected.
 if [ "$MERGE_MODE" = "1" ] && [ ${#SELECTED_PHASES[@]} -eq 1 ]; then
-  MERGED_DIR="$SCRIPT_DIR/merged_results"
-  mkdir -p "$MERGED_DIR"
-  single_phase="${SELECTED_PHASES[0]}"
-  RESULTS_FILE="$MERGED_DIR/phase${single_phase}_results.log"
-  SUMMARY_FILE="$MERGED_DIR/phase${single_phase}_summary.txt"
-  # A failed preflight or interrupted rerun must not leave success from the
-  # previous attempt available to the merger.
-  rm -f -- "$SUMMARY_FILE" "$RESULTS_FILE"
+  # A multi-phase selection can become a merged run after filtering.
+  if [ "$merge_slot_prepared" -eq 0 ]; then
+    prepare_merged_phase_output "${SELECTED_PHASES[0]}"
+  fi
 else
   if [ "$MERGE_MODE" = "1" ] && [ ${#SELECTED_PHASES[@]} -gt 1 ]; then
     echo -e "${YELLOW}--merge-output is only supported for single phase. Falling back to timestamped output.${NC}"
