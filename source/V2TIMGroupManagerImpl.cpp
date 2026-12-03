@@ -854,6 +854,7 @@ void V2TIMGroupManagerImpl::QuitGroup(const V2TIMString& groupID, V2TIMCallback*
     } else {
         V2TIM_LOG(kInfo, "V2TIMGroupManagerImpl::QuitGroup: Calling ToxManager::deleteGroup for group_number={}", group_number);
         Tox_Err_Group_Leave error;
+        if (manager_impl_) manager_impl_->RevokeLiveLocationGroup(group_number);
         deleted = tox_manager->deleteGroup(group_number, &error);
         if (!deleted) {
             V2TIM_LOG(kWarning, "V2TIMGroupManagerImpl::QuitGroup: Failed to leave group from Tox, error: {}", error);

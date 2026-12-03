@@ -3245,6 +3245,67 @@ class MessageHistoryPersistence {
     });
   }
 
+  /// Selects one latest eligible row per requested key, without loading the
+  /// archive cache. Callers can stop a scan when the owning view goes away.
+  Future<Map<String, ChatMessage>> latestHistoryByKey(
+    String conversationId, {
+    required Set<String> keys,
+    required String? Function(ChatMessage) keyOf,
+    bool Function()? isCurrent,
+  }) {
+    if (keys.isEmpty) return Future.value(const {});
+    final wanted = Set<String>.of(keys);
+    final id = ConversationIdUtils.normalize(conversationId);
+    final token = _token(id);
+    bool current() => !_isStale(id, token) && (isCurrent?.call() ?? true);
+
+    return _serialized(id, () async {
+      if (!current()) return <String, ChatMessage>{};
+      final latest = <String, ChatMessage>{};
+      final recentIds = <String>{
+        for (final row in _historyById[id] ?? const <ChatMessage>[])
+          ...identitiesOf(row),
+      };
+
+      void consider(ChatMessage row, {required bool archived}) {
+        final key = keyOf(row);
+        if (key == null || !wanted.contains(key)) return;
+        final ids = identitiesOf(row);
+        final deleted = _recentlyDeleted[id];
+        if ((archived && ids.any(recentIds.contains)) ||
+            (deleted != null && ids.any(deleted.containsKey))) {
+          return;
+        }
+        final existing = latest[key];
+        if (existing == null ||
+            row.timestamp.isAfter(existing.timestamp) ||
+            (row.timestamp.isAtSameMomentAs(existing.timestamp) &&
+                ids.first.compareTo(identitiesOf(existing).first) > 0)) {
+          latest[key] = row;
+        }
+      }
+
+      var scanned = 0;
+      await for (final row in _readArchivedRows(id)) {
+        if (++scanned % 100 == 0) await Future<void>.delayed(Duration.zero);
+        if (!current()) return <String, ChatMessage>{};
+        consider(row, archived: true);
+      }
+      if (!current()) return <String, ChatMessage>{};
+      for (final row in _pendingArchive[id] ?? const <ChatMessage>[]) {
+        consider(row, archived: true);
+      }
+      for (final row in _historyById[id] ?? const <ChatMessage>[]) {
+        consider(row, archived: false);
+      }
+      final deleted = _recentlyDeleted[id];
+      if (deleted != null) {
+        latest.removeWhere((_, row) => identitiesOf(row).any(deleted.containsKey));
+      }
+      return current() ? latest : <String, ChatMessage>{};
+    });
+  }
+
   /// Disk archive rows + rows still queued for the archive, deduplicated by
   /// identity, minus anything still in the in-memory window (a crash between
   /// the archive append and the main-file rewrite leaves a row in both) and

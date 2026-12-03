@@ -92,6 +92,10 @@ add_executable(group_wire_readiness_test GroupWireReadinessTest.cpp)
 add_executable(tim2tox_group_packet_test
     Tim2ToxGroupPacketTest.cpp
     ${CMAKE_SOURCE_DIR}/source/Tim2ToxGroupPacket.cpp)
+add_executable(live_location_transport_test
+    LiveLocationTransportTest.cpp
+    ${CMAKE_SOURCE_DIR}/source/LiveLocationTransport.cpp
+    ${CMAKE_SOURCE_DIR}/source/Tim2ToxGroupPacket.cpp)
 add_executable(rendezvous_groups_test
     RendezvousGroupsTest.cpp
     ${CMAKE_SOURCE_DIR}/source/RendezvousGroups.cpp
@@ -214,6 +218,7 @@ target_link_libraries(tim2tox_group_packet_test
     ${TIM2TOX_GTEST_MAIN_TARGET}
 )
 
+target_link_libraries(live_location_transport_test PRIVATE ${TIM2TOX_GTEST_MAIN_TARGET})
 target_link_libraries(rendezvous_groups_test
     PRIVATE
     toxcore_static
@@ -315,6 +320,7 @@ add_test(NAME file_transfer_security_source_regression_test
 gtest_discover_tests(tim2tox_control_packet_test)
 gtest_discover_tests(group_wire_readiness_test)
 gtest_discover_tests(tim2tox_group_packet_test)
+gtest_discover_tests(live_location_transport_test)
 gtest_discover_tests(rendezvous_groups_test)
 gtest_discover_tests(rendezvous_isolation_source_regression_test)
 gtest_discover_tests(tox_profile_encryption_at_rest_test)

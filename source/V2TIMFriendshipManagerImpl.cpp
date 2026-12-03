@@ -895,6 +895,7 @@ void V2TIMFriendshipManagerImpl::DeleteFromFriendList(const V2TIMStringVector& u
             if (err_find == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) {
                 TOX_ERR_FRIEND_DELETE err_del;
                 bool success = tox_friend_delete(tox, friend_num, &err_del);
+                if (success && manager_impl_) manager_impl_->RevokeLiveLocationFriend(pubkey);
                 V2TIM_LOG(kInfo, "DeleteFromFriendList: tox_friend_delete returned success=%d, err_del=%d", success, err_del);
                 if (success && err_del == TOX_ERR_FRIEND_DELETE_OK) {
                     // toxcore reports no disconnect for a deleted friend, and a

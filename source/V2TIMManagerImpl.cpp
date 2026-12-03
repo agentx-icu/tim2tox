@@ -908,6 +908,10 @@ bool V2TIMManagerImpl::InitSDK(uint32_t sdkAppID, const V2TIMSDKConfig& config) 
     // can be properly handled (they check IsRunning() before processing)
     // Note: We set it early to handle callbacks that may be triggered during initialize()
     running_.store(true, std::memory_order_release);
+    tox_manager_->setLiveLocationFriendPacketCallback(
+        [this](uint32_t peer, const uint8_t* data, size_t length) {
+            HandleLiveLocationFriendPacket(peer, data, length);
+        });
     // Register group message callbacks BEFORE initialize/loadFrom so ToxManager::initialize()
     // can register them on the new tox instance. Otherwise group_private_message may never fire.
     tox_manager_->setGroupMessageGroupCallback(
@@ -2291,7 +2295,13 @@ void V2TIMManagerImpl::UnInitSDK() {
     StopBackgroundTasks();
     // First, stop the event thread and wait for it to exit
     // This MUST happen before calling ToxManager::shutdown() to prevent race conditions
-    running_.store(false, std::memory_order_release);
+    {
+        // Finish any earlier live-location submission before shutting the
+        // gate. Later FFI sends cannot race the phase change and queue clear.
+        std::lock_guard<std::mutex> lock(live_location_mutex_);
+        running_.store(false, std::memory_order_release);
+        live_location_queue_.Clear();
+    }
     task_cv_.notify_all();  // Wake event thread so it exits promptly
     // On event_thread_ itself (a RunOnEventThread task, or the deferral above
     // draining at the end of that thread's iterate) it cannot be joined: the
@@ -7755,6 +7765,10 @@ void V2TIMManagerImpl::HandleGroupCustomPrivatePacket(
         return;  // rendezvous group: transport only
     }
     if (!running_) return;
+    if (tim2tox::group_packet::PeekKind(data, length) == tim2tox::group_packet::kLiveLocation) {
+        HandleLiveLocationGroupPacket(group_number, peer_id, data, length);
+        return;
+    }
     const uint8_t* payload = nullptr;
     size_t payload_length = 0;
     if (UnwrapTim2ToxGroupPacket(kTim2ToxGroupPacketIdentityProof, data, length,
@@ -8523,6 +8537,10 @@ void V2TIMManagerImpl::HandleSelfConnectionStatus(TOX_CONNECTION connection_stat
     }
     extern int64_t GetInstanceIdFromManager(V2TIMManagerImpl* manager);
     int64_t instance_id = GetInstanceIdFromManager(this);
+    if (connection_status == TOX_CONNECTION_NONE && IsRunning()) {
+        std::lock_guard<std::mutex> lock(live_location_mutex_);
+        live_location_queue_.Reset();
+    }
     V2TIM_LOG(kInfo, "HandleSelfConnectionStatus: ENTRY - instance_id={}, connection_status={}, running_={}", 
               instance_id, connection_status, running_.load() ? 1 : 0);
     
@@ -9025,6 +9043,7 @@ void V2TIMManagerImpl::HandleFriendConnectionStatus(uint32_t friend_number, TOX_
     uint8_t pubkey[TOX_PUBLIC_KEY_SIZE];
     TOX_ERR_FRIEND_GET_PUBLIC_KEY err_key;
     if (tox_friend_get_public_key(tox, friend_number, pubkey, &err_key) && err_key == TOX_ERR_FRIEND_GET_PUBLIC_KEY_OK) {
+        if (connection_status == TOX_CONNECTION_NONE) RevokeLiveLocationFriend(pubkey);
         char hex_id[TOX_PUBLIC_KEY_SIZE * 2 + 1];
         std::string hex_id_str = ToxUtil::tox_bytes_to_hex(pubkey, TOX_PUBLIC_KEY_SIZE);
         strcpy(hex_id, hex_id_str.c_str());
@@ -10507,6 +10526,7 @@ void V2TIMManagerImpl::HandleGroupPeerExit(Tox_Group_Number group_number, Tox_Gr
         RendezvousOnPeerExit(group_number, peer_id, exit_type);
         return;  // rendezvous group: transport only
     }
+    if (exit_type == TOX_GROUP_EXIT_TYPE_SELF_DISCONNECTED) RevokeLiveLocationGroup(group_number);
     V2TIMString groupID;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -10553,6 +10573,7 @@ void V2TIMManagerImpl::HandleGroupPeerExit(Tox_Group_Number group_number, Tox_Gr
         uint8_t peer_pubkey[TOX_PUBLIC_KEY_SIZE];
         if (!GetToxManager()->getGroupPeerPublicKey(group_number, peer_id, peer_pubkey, &err_key) ||
             err_key != TOX_ERR_GROUP_PEER_QUERY_OK) {
+            RevokeLiveLocationGroup(group_number);
             V2TIM_LOG(kWarning, "HandleGroupPeerExit: peer_id={} of group {} has no cached key; cannot attribute the exit",
                       peer_id, groupID.CString());
             return;
@@ -10581,6 +10602,8 @@ void V2TIMManagerImpl::HandleGroupPeerExit(Tox_Group_Number group_number, Tox_Gr
         // prune above is all that is needed (peer ids are re-issued on rejoin).
         return;
     }
+
+    RevokeLiveLocationGroup(group_number, userID);
 
     // Notify group listeners about member leave
     std::vector<V2TIMGroupListener*> listeners_copy;
@@ -10882,6 +10905,7 @@ void V2TIMManagerImpl::HandleGroupModeration(Tox_Group_Number group_number, Tox_
                 // to _quitGroups, clears history). groupID is a local copy, so
                 // erasing the maps does not invalidate it.
                 V2TIM_LOG(kInfo, "HandleGroupModeration: SELF was kicked from group {}; erasing local state + notifying Dart cleanup", groupID.CString());
+                RevokeLiveLocationGroup(group_number);
                 EraseGroupLocalState(groupID, group_number);
                 DartNotifyGroupKicked(groupID.CString(), GetInstanceIdFromManager(this), GetSessionEpoch());
                 // toxcore keeps a kicked group around as CS_DISCONNECTED (and
@@ -11397,6 +11421,7 @@ void V2TIMManagerImpl::MarkFreshGroupJoin(Tox_Group_Number group_number) {
 
 void V2TIMManagerImpl::BeginGroupWireSync(Tox_Group_Number group_number) {
     if (group_number == UINT32_MAX || IsConferenceMapKey(group_number)) return;
+    RevokeLiveLocationGroup(group_number);
     std::lock_guard<std::mutex> lock(mutex_);
     group_wire_readiness_.BeginSync(group_number);
 }

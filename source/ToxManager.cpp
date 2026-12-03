@@ -3,6 +3,8 @@
 #include "ToxManager.h"
 #include "V2TIMLog.h"
 #include "toxcore/tox.h"
+#include "toxcore/tox_private.h"
+#include "LiveLocationTransport.h"
 // Savedata encryption at the persistence boundary. Same container
 // ("toxEsave" magic) the Dart-side AccountExportService already writes, so the
 // on-disk format is unchanged and an older build still opens a profile written
@@ -471,6 +473,10 @@ void ToxManager::initialize(const Tox_Options* options,
     }
     if (friend_lossy_packet_cb_) {
         tox_callback_friend_lossy_packet(tox_.get(), onFriendLossyPacket);
+    }
+    if (live_location_friend_packet_cb_) {
+        tox_callback_friend_lossy_packet_per_pktid(
+            tox_.get(), onLiveLocationFriendPacket, tim2tox::live_location::kFriendPacketId);
     }
 
     // Store the instance pointer for use in iterate
@@ -1138,6 +1144,25 @@ void ToxManager::setGroupConnectedCallback(GroupConnectedCallback cb) {
     std::lock_guard<std::mutex> lock(mutex_);
     group_connected_cb_ = std::move(cb);
     if (tox_) tox_callback_conference_connected(tox_.get(), onGroupConnected);
+}
+
+void ToxManager::onLiveLocationFriendPacket(Tox*, uint32_t friend_number, const uint8_t* data,
+                                            size_t length, void* user_data) {
+    auto* manager = static_cast<ToxManager*>(user_data);
+    if (manager && manager->live_location_friend_packet_cb_) {
+        manager->live_location_friend_packet_cb_(friend_number, data, length);
+    }
+}
+
+void ToxManager::setLiveLocationFriendPacketCallback(FriendLossyPacketCallback cb) {
+    auto iterate_lock = lockIterate();
+    std::lock_guard<std::mutex> lock(mutex_);
+    live_location_friend_packet_cb_ = std::move(cb);
+    if (tox_) {
+        tox_callback_friend_lossy_packet_per_pktid(
+            tox_.get(), live_location_friend_packet_cb_ ? onLiveLocationFriendPacket : nullptr,
+            tim2tox::live_location::kFriendPacketId);
+    }
 }
 
 void ToxManager::setFriendLossyPacketCallback(FriendLossyPacketCallback cb) {

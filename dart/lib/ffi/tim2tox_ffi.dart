@@ -532,6 +532,15 @@ typedef _iterate_instance_c = ffi.Int32 Function(ffi.Int64);
 typedef _set_default_test_mode_c = ffi.Int32 Function(ffi.Int32);
 
 /// Low-level FFI bindings to tim2tox C library
+typedef _live_location_send_c = ffi.Int32 Function(
+    ffi.Int64, ffi.Int64, ffi.Int32, ffi.Pointer<pkgffi.Utf8>,
+    ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<ffi.Uint8>, ffi.Int32);
+typedef _live_location_poll_c = ffi.Int32 Function(
+    ffi.Int64, ffi.Int64, ffi.Pointer<ffi.Uint8>, ffi.Int32);
+typedef _live_location_roster_c = ffi.Int32 Function(
+    ffi.Int64, ffi.Int64, ffi.Pointer<pkgffi.Utf8>,
+    ffi.Pointer<ffi.Uint8>, ffi.Int32);
+
 // Rendezvous groups (tim2tox_ffi.h "Rendezvous groups").
 typedef _rendezvous_set_convention_c = ffi.Int32 Function(
     ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<pkgffi.Utf8>);
@@ -963,6 +972,39 @@ class Tim2ToxFfi {
           _send_group_custom_c,
           int Function(ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<ffi.Uint8>,
               int)>('tim2tox_ffi_send_group_custom');
+  /// Optional on older native artifacts. Probe before touching the bindings.
+  late final bool hasLiveLocationTransport =
+      _lib.providesSymbol('tim2tox_ffi_live_location_send') &&
+      _lib.providesSymbol('tim2tox_ffi_live_location_poll') &&
+      _lib.providesSymbol('tim2tox_ffi_live_location_roster') &&
+      _lib.providesSymbol('tim2tox_ffi_live_location_chat_id') &&
+      _lib.providesSymbol('tim2tox_ffi_get_session_epoch');
+
+  late final int Function(int, int, int, ffi.Pointer<pkgffi.Utf8>,
+          ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<ffi.Uint8>, int)
+      liveLocationSend = _lib.lookupFunction<
+          _live_location_send_c,
+          int Function(int, int, int, ffi.Pointer<pkgffi.Utf8>,
+              ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<ffi.Uint8>,
+              int)>('tim2tox_ffi_live_location_send');
+
+  late final int Function(int, int, ffi.Pointer<ffi.Uint8>, int)
+      liveLocationPoll = _lib.lookupFunction<_live_location_poll_c,
+          int Function(int, int, ffi.Pointer<ffi.Uint8>,
+              int)>('tim2tox_ffi_live_location_poll');
+
+  late final int Function(int, int, ffi.Pointer<pkgffi.Utf8>,
+          ffi.Pointer<ffi.Uint8>, int)
+      liveLocationRoster = _lib.lookupFunction<_live_location_roster_c,
+          int Function(int, int, ffi.Pointer<pkgffi.Utf8>,
+              ffi.Pointer<ffi.Uint8>, int)>('tim2tox_ffi_live_location_roster');
+
+  late final int Function(int, int, ffi.Pointer<pkgffi.Utf8>,
+          ffi.Pointer<ffi.Uint8>, int)
+      liveLocationChatId = _lib.lookupFunction<_live_location_roster_c,
+          int Function(int, int, ffi.Pointer<pkgffi.Utf8>,
+              ffi.Pointer<ffi.Uint8>, int)>('tim2tox_ffi_live_location_chat_id');
+
   // --- Rendezvous groups (see RendezvousTransport) ---
   late final int Function(ffi.Pointer<pkgffi.Utf8>, ffi.Pointer<pkgffi.Utf8>)
       rendezvousSetConvention = _lib.lookupFunction<

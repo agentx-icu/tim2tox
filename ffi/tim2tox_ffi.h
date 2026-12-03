@@ -158,6 +158,19 @@ int tim2tox_ffi_send_c2c_control(const char* user_id, const unsigned char* data,
 // data_len: length of data in bytes
 int tim2tox_ffi_send_group_custom(const char* group_id, const unsigned char* data, int data_len);
 
+// Separate live-location packet stream. All identifiers are 64-hex keys.
+int tim2tox_ffi_live_location_send(int64_t instance_id, int64_t epoch, int group, const char* target,
+                                   const char* recipient, const unsigned char* data, int len);
+// Pop one event, or return 0. Capacity must hold a complete event (641 bytes).
+int tim2tox_ffi_live_location_poll(int64_t instance_id, int64_t epoch, unsigned char* data, int capacity);
+// Resolve the active instance's NGC conversation, 1 on success (65-byte output).
+int tim2tox_ffi_live_location_chat_id(int64_t instance_id, int64_t epoch, const char* group_id,
+                                      unsigned char* data, int capacity);
+// Concatenated fixed-width (64-byte) remote peer keys. -1 when unverified,
+// or minus the required capacity when the output buffer is too small.
+int tim2tox_ffi_live_location_roster(int64_t instance_id, int64_t epoch, const char* chat_id,
+                                     unsigned char* data, int capacity);
+
 // --- Rendezvous groups -------------------------------------------------------
 // Transport-only NGC public groups whose Chat ID is derived from a 32-byte seed
 // (tox_group_new_with_seed). Never a V2TIM group, never listed, never in

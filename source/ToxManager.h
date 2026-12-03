@@ -450,6 +450,7 @@ public:
     void setGroupVoiceStateCallback(GroupVoiceStateCallback cb);
     void setGroupPeerStatusCallback(GroupPeerStatusCallback cb);
     void setFriendLossyPacketCallback(FriendLossyPacketCallback cb);
+    void setLiveLocationFriendPacketCallback(FriendLossyPacketCallback cb);
     void setFriendLosslessPacketCallback(FriendLosslessPacketCallback cb);
     void setAudioReceiveCallback(AudioReceiveCallback cb);
 
@@ -490,6 +491,7 @@ public:
     static void onGroupPrivacyState(Tox* tox, Tox_Group_Number group_number, Tox_Group_Privacy_State privacy_state, void* user_data);
     static void onGroupVoiceState(Tox* tox, Tox_Group_Number group_number, Tox_Group_Voice_State voice_state, void* user_data);
     static void onGroupPeerStatus(Tox* tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, TOX_USER_STATUS status, void* user_data);
+    static void onLiveLocationFriendPacket(Tox* tox, uint32_t friend_number, const uint8_t* data, size_t length, void* user_data);
     static void onFriendLossyPacket(Tox* tox, uint32_t friend_number, const uint8_t* data, size_t length, void* user_data);
     static void onFriendLosslessPacket(Tox* tox, uint32_t friend_number, const uint8_t* data, size_t length, void* user_data);
 
@@ -637,6 +639,7 @@ private:
     GroupVoiceStateCallback group_voice_state_cb_;
     GroupPeerStatusCallback group_peer_status_cb_;
     FriendLossyPacketCallback friend_lossy_packet_cb_;
+    FriendLossyPacketCallback live_location_friend_packet_cb_;
     FriendLosslessPacketCallback friend_lossless_packet_cb_;
     AudioReceiveCallback audio_receive_cb_;
 };

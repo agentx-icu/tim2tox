@@ -160,6 +160,10 @@ void SetLastGroupSendSelfKey(const char* hex);
 // Test instance management (for multi-instance testing) - moved outside namespace for GetCurrentInstance access
 static std::mutex g_test_instances_mutex;
 static std::unordered_map<int64_t, V2TIMManagerImpl*> g_test_instances;
+// The live-location FFI pins a manager across an iterate-serialized call.
+// The raw compatibility registry is intentionally left intact.
+static std::unordered_map<int64_t, std::shared_ptr<V2TIMManagerImpl>> g_live_location_instance_owners;
+
 static std::unordered_map<V2TIMManagerImpl*, int64_t> g_instance_to_id; // Reverse map: V2TIMManagerImpl* -> instance_id
 static int64_t g_next_instance_id = 1;
 static int64_t g_current_instance_id = 0; // 0 means use default instance
@@ -1597,11 +1601,8 @@ static int64_t CreateManagedInstance(const char* init_path,
               BoolMetadata(options.ipv6_enabled != 0), options.udp_start_port, options.udp_end_port,
               BoolMetadata(headless));
 
-    V2TIMManagerImpl* instance = new V2TIMManagerImpl();
-    if (!instance) {
-        V2TIM_LOG(kError, "[ffi] {}: event=allocate status=failure", tag);
-        return 0;
-    }
+    auto instance_owner = std::make_shared<V2TIMManagerImpl>();
+    auto* instance = instance_owner.get();
     V2TIM_LOG(kInfo, "[ffi] {}: event=allocate status=success", tag);
 
     // CRITICAL: Register instance BEFORE InitSDK so that GetInstanceIdFromManager can find it
@@ -1611,6 +1612,7 @@ static int64_t CreateManagedInstance(const char* init_path,
         std::lock_guard<std::mutex> lock(g_test_instances_mutex);
         instance_id = g_next_instance_id++;
         g_test_instances[instance_id] = instance;
+        g_live_location_instance_owners.emplace(instance_id, instance_owner);
         g_instance_to_id[instance] = instance_id; // Update reverse map
         V2TIM_LOG(kInfo,
                   "[ffi] {}: event=register status=success total_instances={}",
@@ -1640,13 +1642,13 @@ static int64_t CreateManagedInstance(const char* init_path,
         {
             std::lock_guard<std::mutex> lock(g_test_instances_mutex);
             g_test_instances.erase(instance_id);
+            g_live_location_instance_owners.erase(instance_id);
             g_instance_to_id.erase(instance);
         }
         {
             std::lock_guard<std::mutex> lock(g_test_instance_options_mutex);
             g_test_instance_options.erase(instance_id);
         }
-        delete instance;
         return 0;
     }
     if (!headless) {
@@ -1914,6 +1916,7 @@ int tim2tox_ffi_destroy_test_instance(int64_t instance_handle) {
         return 0;
     }
 
+    std::shared_ptr<V2TIMManagerImpl> instance_owner;
     V2TIMManagerImpl* instance = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_test_instances_mutex);
@@ -1923,6 +1926,10 @@ int tim2tox_ffi_destroy_test_instance(int64_t instance_handle) {
             return 0;
         }
         instance = it->second;
+        auto owner = g_live_location_instance_owners.find(instance_handle);
+        if (owner == g_live_location_instance_owners.end()) return 0;  // already closing
+        instance_owner = std::move(owner->second);
+        g_live_location_instance_owners.erase(owner);
         // Don't erase yet - we need it for CleanupInstanceListeners
         
         // If this was the current instance, switch to default
@@ -1953,10 +1960,6 @@ int tim2tox_ffi_destroy_test_instance(int64_t instance_handle) {
         std::lock_guard<std::mutex> lock(g_test_instances_mutex);
         g_test_instances.erase(instance_handle);
         g_instance_to_id.erase(instance);
-    }
-    
-    if (instance) {
-        delete instance;
     }
     
     return 1;
@@ -3585,6 +3588,63 @@ int tim2tox_ffi_send_group_custom(const char* group_id, const unsigned char* dat
         V2TIMMessagePriority::V2TIM_PRIORITY_NORMAL,
         &sendcb);
     return msg_id.Empty() ? 0 : 1;
+}
+
+// Shared ownership in the auxiliary registry keeps a concurrently destroyed
+// test instance valid through the call. The process-wide default never dies.
+static std::shared_ptr<V2TIMManagerImpl> PinLiveLocationInstance(int64_t instance_id) {
+    if (instance_id == 0) {
+        static const std::shared_ptr<V2TIMManagerImpl> process_instance(
+            V2TIMManagerImpl::GetInstance(), [](V2TIMManagerImpl*) {});
+        return process_instance;
+    }
+    std::lock_guard<std::mutex> lock(g_test_instances_mutex);
+    const auto found = g_live_location_instance_owners.find(instance_id);
+    return found == g_live_location_instance_owners.end() ? nullptr : found->second;
+}
+
+int tim2tox_ffi_live_location_send(int64_t instance_id, int64_t epoch, int group, const char* target,
+                                    const char* recipient, const unsigned char* data, int len) {
+    if ((group != 0 && group != 1) || !target || !recipient || !data || len <= 0 ||
+        len > static_cast<int>(tim2tox::live_location::kMaxFrameBytes)) return 0;
+    const auto manager = PinLiveLocationInstance(instance_id);
+    return manager && manager->SendLiveLocation(
+        epoch, group == 1, target, recipient,
+        {reinterpret_cast<const char*>(data), static_cast<size_t>(len)});
+}
+
+int tim2tox_ffi_live_location_poll(int64_t instance_id, int64_t epoch, unsigned char* data, int capacity) {
+    constexpr size_t max_event = 1 + 2 * tim2tox::live_location::kKeyLength + tim2tox::live_location::kMaxFrameBytes;
+    if (!data || capacity < static_cast<int>(max_event)) return 0;
+    const auto manager = PinLiveLocationInstance(instance_id);
+    if (!manager) return 0;
+    const auto event = manager->PollLiveLocation(epoch);
+    if (!event.empty()) std::memcpy(data, event.data(), event.size());
+    return static_cast<int>(event.size());
+}
+
+int tim2tox_ffi_live_location_chat_id(int64_t instance_id, int64_t epoch, const char* group_id,
+                                       unsigned char* data, int capacity) {
+    if (!group_id || !data || capacity < 65) return 0;
+    const auto manager = PinLiveLocationInstance(instance_id);
+    if (!manager) return 0;
+    const auto id = manager->LiveLocationGroupId(epoch, group_id);
+    if (id.size() != 64) return 0;
+    std::memcpy(data, id.c_str(), 65);
+    return 1;
+}
+
+int tim2tox_ffi_live_location_roster(int64_t instance_id, int64_t epoch, const char* chat_id,
+                                      unsigned char* data, int capacity) {
+    if (!chat_id || !data || capacity < 0) return -1;
+    const auto manager = PinLiveLocationInstance(instance_id);
+    if (!manager) return -1;
+    const auto roster = manager->LiveLocationGroupRoster(epoch, chat_id);
+    if (!roster) return -1;
+    const auto size = static_cast<int>(roster->size());
+    if (size > capacity) return -size;
+    if (size > 0) std::memcpy(data, roster->data(), size);
+    return size;
 }
 
 // --- Rendezvous groups (see tim2tox_ffi.h) ------------------------------------

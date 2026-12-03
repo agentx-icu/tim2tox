@@ -2,6 +2,9 @@
 #define __V2TIM_MANAGER_IMPL_H__
 
 #include <mutex>
+#include <optional>
+#include <string_view>
+#include "LiveLocationTransport.h"
 #include <condition_variable>
 #include <atomic>
 #include <functional>
@@ -405,6 +408,13 @@ public:
     // can be told apart from one the previous account's session emitted on
     // the same instance id (an account switch reuses instance 0).
     int64_t GetSessionEpoch() const { return session_epoch_.load(std::memory_order_acquire); }
+
+    // Ephemeral authenticated packets, separate from every history and text-event path.
+    int SendLiveLocation(int64_t epoch, bool group, std::string_view target,
+                         std::string_view recipient, std::string_view wire);
+    std::string LiveLocationGroupId(int64_t epoch, const char* group_id);
+    std::optional<std::string> LiveLocationGroupRoster(int64_t epoch, std::string_view target);
+    std::string PollLiveLocation(int64_t epoch);
 
     // --- Rendezvous groups (transport-only NGC groups, see RendezvousGroups.h
     // and V2TIMManagerImpl_Rendezvous.cpp). All act on this instance.
@@ -1039,6 +1049,15 @@ private:
     // Tox group handlers
     void HandleGroupMessageGroup(Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, TOX_MESSAGE_TYPE type, const uint8_t* message, size_t length, Tox_Group_Message_Id message_id);
     void HandleGroupCustomPacket(Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, const uint8_t* data, size_t length);
+    std::mutex live_location_mutex_;
+    tim2tox::live_location::Queue live_location_queue_;
+    std::shared_ptr<ToxManager> LiveLocationToxManager() const;
+    void HandleLiveLocationFriendPacket(uint32_t friend_number, const uint8_t* data, size_t length);
+    void HandleLiveLocationGroupPacket(Tox_Group_Number group, Tox_Group_Peer_Number peer,
+                                       const uint8_t* data, size_t length);
+    void RevokeLiveLocationGroup(Tox_Group_Number group, std::string_view peer = {});
+    void RevokeLiveLocationFriend(const uint8_t* public_key);
+
     void HandleGroupCustomPrivatePacket(Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, const uint8_t* data, size_t length);
     void HandleGroupPrivateMessage(Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, TOX_MESSAGE_TYPE type, const uint8_t* message, size_t length, Tox_Group_Message_Id message_id);
     void HandleGroupTopic(Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, const uint8_t* topic, size_t length);
@@ -1081,6 +1100,7 @@ private:
     V2TIMManagerImpl& operator=(const V2TIMManagerImpl&) = delete;
 
     friend class V2TIMManager; // Allow V2TIMManager::GetInstance() potentially
+    friend class V2TIMFriendshipManagerImpl;
     friend class V2TIMGroupManagerImpl; // Allow V2TIMGroupManagerImpl to access private members
     // Allow tim2tox_ffi functions to access private members for chat ID lookup
     friend int tim2tox_ffi_get_group_chat_id(int64_t instance_id, const char* group_id, char* out_chat_id, int out_len);
