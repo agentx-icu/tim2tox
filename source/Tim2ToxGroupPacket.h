@@ -24,6 +24,7 @@ enum Kind : uint8_t {
     kIdentityProof = 3,  // private: MM-6 identity proof
     kRendezvous = 4,     // broadcast or private: opaque rendezvous payload
     kMessageAnnotation = 5,  // broadcast: wire message id and annotation JSON
+    kLiveLocation = 6,  // private lossy: ephemeral live-location frames
 };
 
 // Header + payload.

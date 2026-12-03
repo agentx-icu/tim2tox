@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import '../ffi/tim2tox_ffi.dart';
 import 'rendezvous_transport.dart';
+import 'ffi_live_location_transport.dart';
+import '../live_location/live_location.dart';
 import '../models/chat_message.dart';
 import '../models/send_control_result.dart';
 import '../interfaces/preferences_service.dart';
@@ -612,6 +614,34 @@ class FfiChatService {
   /// Transport-only rendezvous groups (people-nearby cells). Fed from the
   /// poll loop BEFORE any message branch; see RendezvousTransport.
   late final RendezvousTransport rendezvous = RendezvousTransport(_ffi);
+
+  FfiLiveLocationTransport? _liveLocation;
+
+  FfiLiveLocationTransport get _liveLocationTransport =>
+      _liveLocation ??= FfiLiveLocationTransport(
+        _ffi,
+        instanceId: _serviceInstanceId,
+        sessionEpoch: () => _sessionClosed ||
+                _profileStorageInstanceId != _serviceInstanceId
+            ? 0
+            : _profileSessionEpoch,
+      );
+
+  /// Live location uses a separate native memory queue, never a message.
+  LiveLocationTransport get liveLocation => _liveLocationTransport;
+
+  Stream<LiveLocationRevocation> get liveLocationRevocations =>
+      _liveLocationTransport.revocations;
+
+  /// Resolves the active NGC chat ID without persisting aliases or history.
+  String? liveLocationGroupChatId(String groupId) =>
+      _liveLocationTransport.groupChatId(groupId);
+
+  /// Authenticated, connected per-group keys, excluding self. Null means
+  /// native could not verify the group, so the caller must withhold sharing.
+  Set<String>? liveLocationGroupRoster(String chatId) =>
+      _liveLocationTransport.groupRoster(chatId);
+
   final ExtendedPreferencesService? _prefs;
   final DraftPreferencesService? _draftPrefs;
   final LoggerService? _logger;
@@ -4584,6 +4614,12 @@ class FfiChatService {
                     ] // [2, 1, 0] so Bob (receiver) gets file_request first
                   : [...nonZero, 0])
               : idsToPoll;
+          for (final instance in pollOrder) {
+            final service = instance == _serviceInstanceId
+                ? this
+                : synchronized(_instanceServicesLock, () => _instanceServices[instance]);
+            service?._liveLocation?.drain();
+          }
           // Batch drain: process up to 200 events per poll cycle to avoid queue buildup.
           // Without this, each poll cycle processes ONE event at 50ms intervals, so ~1779 progress
           // chunks for a 2.4MB file would take 1779×50ms = 89 seconds to drain.
@@ -14349,6 +14385,7 @@ class FfiChatService {
   Future<void> dispose() => _disposeFuture ??= _disposeImpl();
 
   Future<void> _disposeImpl() async {
+    _liveLocationTransport.dispose();
     await rendezvous.dispose();
     _disposing = true;
     _sessionClosed = true;

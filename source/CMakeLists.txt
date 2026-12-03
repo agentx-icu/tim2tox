@@ -64,6 +64,8 @@ set(TIM2TOX_CORE_SRCS
     RendezvousGroupsCodec.cpp
     RendezvousGroupsEvents.cpp
     Tim2ToxGroupPacket.cpp
+    LiveLocationTransport.cpp
+    V2TIMManagerImpl_LiveLocation.cpp
     V2TIMMessageManagerImpl.cpp
     V2TIMFriendshipManagerImpl.cpp
     V2TIMGroupManagerImpl.cpp
