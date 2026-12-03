@@ -1,5 +1,6 @@
 """Check that the exhaustive phase report rejects incomplete evidence."""
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,20 @@ class MergePhaseResultsTest(unittest.TestCase):
         result = self.merge()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Total Tests: 28", result.stdout)
+
+    def test_failed_phase_restart_invalidates_its_old_success(self):
+        for name in ("run_tests_ordered.sh", "bundle_attribution.sh"):
+            shutil.copyfile(Path(__file__).with_name(name), self.root / name)
+        result = subprocess.run(
+            ["bash", str(self.root / "run_tests_ordered.sh"), "--merge-output", "7"],
+            env={**os.environ, "TIM2TOX_TEST_LIBRARY": str(self.root / "missing-library")},
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("TIM2TOX_TEST_LIBRARY is missing", result.stderr)
+        merged = self.merge()
+        self.assertNotEqual(merged.returncode, 0, merged.stdout)
+        self.assertIn("Missing phase summaries: 7", merged.stderr)
 
     def test_invalid_reports_do_not_count_as_success(self):
         for malformed in ("", VALID.replace("Skipped: 1", ""),

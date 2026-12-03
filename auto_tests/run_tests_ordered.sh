@@ -422,6 +422,9 @@ if [ "$MERGE_MODE" = "1" ] && [ ${#SELECTED_PHASES[@]} -eq 1 ]; then
   single_phase="${SELECTED_PHASES[0]}"
   RESULTS_FILE="$MERGED_DIR/phase${single_phase}_results.log"
   SUMMARY_FILE="$MERGED_DIR/phase${single_phase}_summary.txt"
+  # A failed preflight or interrupted rerun must not leave success from the
+  # previous attempt available to the merger.
+  rm -f -- "$SUMMARY_FILE" "$RESULTS_FILE"
 else
   if [ "$MERGE_MODE" = "1" ] && [ ${#SELECTED_PHASES[@]} -gt 1 ]; then
     echo -e "${YELLOW}--merge-output is only supported for single phase. Falling back to timestamped output.${NC}"
@@ -1439,7 +1442,9 @@ fi
 # Calculate totals
 TOTAL_TESTS=$((TOTAL_PASSED + TOTAL_FAILED + TOTAL_SKIPPED))
 
-# Write summary (direct to file to avoid pipeline subshell array inheritance issues)
+# Publish the summary only after all counts and diagnostic lists are written.
+summary_tmp="$(mktemp "${SUMMARY_FILE}.tmp.XXXXXX")"
+trap 'rm -f -- "$summary_tmp"' EXIT
 {
   echo "═══════════════════════════════════════════════════════════"
   echo "  Test Execution Summary"
@@ -1478,7 +1483,9 @@ TOTAL_TESTS=$((TOTAL_PASSED + TOTAL_FAILED + TOTAL_SKIPPED))
   fi
 
   echo "═══════════════════════════════════════════════════════════"
-} > "$SUMMARY_FILE"
+} > "$summary_tmp"
+mv -f -- "$summary_tmp" "$SUMMARY_FILE"
+trap - EXIT
 cat "$SUMMARY_FILE"
 
 # Display summary
