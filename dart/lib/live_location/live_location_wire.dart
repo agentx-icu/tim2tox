@@ -96,8 +96,10 @@ final class LiveLocationFrame {
             seq('seq') &&
             range('latE7', -900000000, 900000000) &&
             range('lonE7', -1800000000, 1800000000) &&
-            (fields['precision'] == 'approximate' ||
-                fields['precision'] == 'precise') &&
+            (fields['precision'] == 'precise' ||
+                (fields['precision'] == 'approximate' &&
+                    (fields['latE7']! as int) % 100000 == 0 &&
+                    (fields['lonE7']! as int) % 100000 == 0)) &&
             (!fields.containsKey('accuracyM') ||
                 range('accuracyM', 0, 20000000)),
       LiveLocationType.stop => fields.length == 1 && nonce('shareId'),

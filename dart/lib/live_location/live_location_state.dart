@@ -34,8 +34,33 @@ final class _RecipientPage {
   _RecipientPage(this.id);
 
   final String id;
-  final String offerId = _randomId();
+  final _offers = <String, Duration>{};
+  int _watchSequence = 0;
+  String? _lastOffer;
   int sequence = 0;
+
+  String? offerFor(int watchSequence, Duration now) {
+    _offers.removeWhere((_, issued) => issued + _watchLifetime <= now);
+    if (watchSequence < _watchSequence) return null;
+    if (watchSequence == _watchSequence) {
+      return _offers.containsKey(_lastOffer) ? _lastOffer : null;
+    }
+    _watchSequence = watchSequence;
+    final offer = _randomId();
+    _lastOffer = offer;
+    _offers[offer] = now;
+    while (_offers.length > 3) {
+      _offers.remove(_offers.keys.first);
+    }
+    return offer;
+  }
+
+  Duration? consumeOffer(String id, Duration now) {
+    final issued = _offers.remove(id);
+    if (issued == null || issued + _watchLifetime <= now) return null;
+    return issued + _leaseLifetime;
+  }
+
   String? leaseId;
   Duration expires = Duration.zero;
 }
@@ -128,10 +153,18 @@ final class _ViewPeer {
 }
 
 final class _ReadGrant {
-  _ReadGrant(this.id, this.offerId, this.watchSeq, this.deadline);
+  _ReadGrant(
+    this.id,
+    this.offerId,
+    this.watchSeq,
+    this.deadline,
+    this.offerUntil,
+  );
 
   final String id;
-  final String offerId;
+  String offerId;
+  Duration offerUntil;
+  String? lastUsedOffer;
   int watchSeq;
   Duration deadline;
   final leases = <String, Duration>{};

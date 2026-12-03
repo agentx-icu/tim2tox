@@ -425,27 +425,28 @@ final class LiveLocationController {
         final remain = (publication.end - now).inSeconds;
         if (remain < 1) return;
         final page = recipient.offer(viewerId);
+        final watch = frame.integer('watchSeq');
+        final offerId = page.offerFor(watch, now);
+        if (offerId == null) return;
         _send(publication.target, peer, LiveLocationType.offer, {
           'viewerId': viewerId,
-          'watchSeq': frame.integer('watchSeq'),
+          'watchSeq': watch,
           'shareId': publication.id,
-          'offerId': page.offerId,
+          'offerId': offerId,
           'remainingSec': remain,
         });
       case LiveLocationType.lease:
         if (frame.text('shareId') != publication.id) return;
         final page = recipient.find(viewerId);
         final seq = frame.integer('leaseSeq');
-        if (page == null ||
-            page.offerId != frame.text('offerId') ||
-            seq <= page.sequence) {
-          return;
-        }
+        if (page == null || seq <= page.sequence) return;
+        final expires = page.consumeOffer(frame.text('offerId'), now);
+        if (expires == null) return;
         recipient.activate(page);
         page
           ..sequence = seq
           ..leaseId = frame.text('leaseId')
-          ..expires = _earlier(publication.end, now + _leaseLifetime);
+          ..expires = _earlier(publication.end, expires);
         _notify();
         if (_autoTick) unawaited(_sample(publication, now));
       case LiveLocationType.unwatch:
@@ -496,10 +497,14 @@ final class LiveLocationController {
     final offerId = frame.text('offerId');
     final existing = peer.grants[id];
     if (existing != null) {
-      if (existing.offerId != offerId) return;
-      existing.deadline = _earlier(existing.deadline, deadline);
-      existing.displayUntil = _earlier(existing.displayUntil, deadline);
-      existing.watchSeq = max(sequence, existing.watchSeq);
+      if (sequence <= existing.watchSeq) return;
+      existing
+        ..deadline = _earlier(existing.deadline, deadline)
+        ..displayUntil = _earlier(existing.displayUntil, deadline)
+        ..watchSeq = sequence
+        ..offerId = offerId
+        ..offerUntil = sent + _watchLifetime;
+      if (existing.nextRenewal <= now) _renew(view, key, existing, now);
       _notify();
       return;
     }
@@ -512,14 +517,26 @@ final class LiveLocationController {
       peer.retire(pending.id);
     }
     if (peer.stopped) return;
-    final grant = _ReadGrant(id, offerId, sequence, deadline);
+    final grant = _ReadGrant(
+      id,
+      offerId,
+      sequence,
+      deadline,
+      sent + _watchLifetime,
+    );
     peer.grants[id] = grant;
     _renew(view, key, grant, now);
   }
 
   void _renew(_LocationView view, String peer, _ReadGrant grant, Duration now) {
-    if (!identical(view, _view) || now >= grant.deadline) return;
+    if (!identical(view, _view) ||
+        now >= grant.deadline ||
+        now >= grant.offerUntil ||
+        grant.lastUsedOffer == grant.offerId) {
+      return;
+    }
     grant.nextRenewal = now + _renewalInterval;
+    grant.lastUsedOffer = grant.offerId;
     final lease = _randomId();
     grant.leases[lease] = _earlier(grant.deadline, now + _leaseLifetime);
     while (grant.leases.length > 3) {

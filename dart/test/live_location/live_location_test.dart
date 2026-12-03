@@ -222,6 +222,69 @@ void main() {
     },
   );
 
+  test(
+    'lost unwatch and a delayed renewal cannot restart expired sampling',
+    () async {
+      final network = _Network();
+      final a = _Endpoint(network, alice);
+      final b = _Endpoint(network, bob);
+      a.share(group, {bob});
+      b.controller.openView(group, peers: {alice});
+      await network.pump();
+      await a.controller.tick();
+      await network.pump();
+      expect(a.reads, 1);
+
+      network.elapsed += const Duration(seconds: 20);
+      network.allow = (_, __, frame) =>
+          frame.type != LiveLocationType.lease &&
+          frame.type != LiveLocationType.unwatch;
+      await b.controller.tick();
+      await network.pump();
+      final renewal = network.sends.lastWhere(
+        (entry) =>
+            LiveLocationFrame.tryDecode(entry.$3.wire)!.type ==
+            LiveLocationType.lease,
+      );
+      expect(
+        LiveLocationFrame.tryDecode(renewal.$3.wire)!.integer('leaseSeq'),
+        2,
+      );
+      b.controller.closeView();
+      network.elapsed += const Duration(seconds: 60);
+      network.inject(alice, renewal.$3);
+      await network.pump();
+      await a.controller.tick();
+      expect(a.reads, 1);
+      expect(network.fixes, hasLength(1));
+    },
+  );
+
+  test('fresh watch-backed renewal keeps a foreground view updating', () async {
+    final network = _Network();
+    final a = _Endpoint(network, alice);
+    final b = _Endpoint(network, bob);
+    a.share(group, {bob});
+    b.controller.openView(group, peers: {alice});
+    await network.pump();
+    await a.controller.tick();
+    await network.pump();
+
+    for (var i = 0; i < 5; i++) {
+      network.elapsed += const Duration(seconds: 20);
+      await b.controller.tick();
+      await network.pump();
+      await a.controller.tick();
+      await network.pump();
+    }
+    expect(a.reads, greaterThan(2));
+    final updated = b.controller.locations[alice]!.receivedAt;
+    expect(
+      network.now.difference(updated),
+      lessThan(const Duration(seconds: 25)),
+    );
+  });
+
   test('stopping during an OS read discards the pending result', () async {
     final network = _Network();
     final a = _Endpoint(network, alice);
@@ -269,6 +332,10 @@ void main() {
       'precision': 'precise',
     }).encode();
     expect(LiveLocationFrame.tryDecode(valid), isNotNull);
+    final mislabeled = valid
+        .replaceAll('"precision":"precise"', '"precision":"approximate"')
+        .replaceAll('"latE7":0', '"latE7":17');
+    expect(LiveLocationFrame.tryDecode(mislabeled), isNull);
     expect(
       LiveLocationFrame.tryDecode(
         valid.replaceAll('"seq":1', '"seq":1,"seq":2'),
