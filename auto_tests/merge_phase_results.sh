@@ -32,6 +32,7 @@ PHASE_NAMES=(
 
 # Initialize totals
 MISSING_PHASES=()
+INVALID_PHASES=()
 TOTAL_TESTS=0
 TOTAL_PASSED=0
 TOTAL_FAILED=0
@@ -57,11 +58,32 @@ for n in {1..14}; do
     continue
   fi
 
-  # Extract Total Tests, Passed, Failed, Skipped
-  phase_total=$(grep -E "^Total Tests:" "$phase_summary" | sed 's/Total Tests:[[:space:]]*//' || echo "0")
-  phase_passed=$(grep -E "^Passed:" "$phase_summary" | sed 's/Passed:[[:space:]]*//' || echo "0")
-  phase_failed=$(grep -E "^Failed:" "$phase_summary" | sed 's/Failed:[[:space:]]*//' || echo "0")
-  phase_skipped=$(grep -E "^Skipped:" "$phase_summary" | sed 's/Skipped:[[:space:]]*//' || echo "0")
+  if ! counts=$(awk '
+    /^(Total Tests|Passed|Failed|Skipped):/ {
+        colon = index($0, ":")
+        key = substr($0, 1, colon - 1)
+        value = substr($0, colon + 1)
+        if (key in counts || value !~ /^[[:space:]]*[0-9]+[[:space:]]*$/ ||
+            value + 0 > 999999999) {
+            invalid = 1
+        }
+        counts[key] = value + 0
+        fields++
+    }
+    END {
+        total = counts["Total Tests"]
+        passed = counts["Passed"]
+        failed = counts["Failed"]
+        skipped = counts["Skipped"]
+        if (invalid || fields != 4 || passed + failed == 0 ||
+            total != passed + failed + skipped) exit 1
+        printf "%d %d %d %d\n", total, passed, failed, skipped
+    }
+  ' "$phase_summary"); then
+    INVALID_PHASES+=("$n")
+    continue
+  fi
+  read -r phase_total phase_passed phase_failed phase_skipped <<< "$counts"
 
   TOTAL_TESTS=$((TOTAL_TESTS + phase_total))
   TOTAL_PASSED=$((TOTAL_PASSED + phase_passed))
@@ -100,6 +122,12 @@ done
   echo "Failed: $TOTAL_FAILED"
   echo "Skipped: $TOTAL_SKIPPED"
   echo ""
+  if [ "${#MISSING_PHASES[@]}" -ne 0 ]; then
+    echo "Missing phase summaries: ${MISSING_PHASES[*]}"
+  fi
+  if [ "${#INVALID_PHASES[@]}" -ne 0 ]; then
+    echo "Invalid phase summaries: ${INVALID_PHASES[*]}"
+  fi
 
   if [ ${#FAILED_ENTRIES[@]} -gt 0 ]; then
     echo "Failed Tests (with Phase):"
@@ -134,9 +162,12 @@ cat "$MERGED_SUMMARY"
 # Exit with failure if any tests failed
 if [ "${#MISSING_PHASES[@]}" -ne 0 ]; then
   echo "Missing phase summaries: ${MISSING_PHASES[*]}" >&2
-  exit 1
 fi
-if [ "$TOTAL_FAILED" -gt 0 ] || [ "$TOTAL_PASSED" -eq 0 ]; then
+if [ "${#INVALID_PHASES[@]}" -ne 0 ]; then
+  echo "Invalid phase summaries: ${INVALID_PHASES[*]}" >&2
+fi
+if [ "${#MISSING_PHASES[@]}" -ne 0 ] || [ "${#INVALID_PHASES[@]}" -ne 0 ] ||
+   [ "$TOTAL_FAILED" -gt 0 ] || [ "$TOTAL_PASSED" -eq 0 ]; then
   exit 1
 fi
 exit 0
