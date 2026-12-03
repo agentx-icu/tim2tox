@@ -64,8 +64,25 @@ void main() {
     },
   );
 
+  test('native session replacement deactivates the old adapter', () {
+    final native = _FakeFfi()..nativeEpoch = 11;
+    final transport = FfiLiveLocationTransport(
+      native,
+      instanceId: 0,
+      sessionEpoch: () => 11,
+    );
+    addTearDown(transport.dispose);
+    expect(transport.available, isTrue);
+    native.nativeEpoch = 0;
+    expect(transport.available, isFalse);
+    expect(transport.send(target, sender, '{}'), isFalse);
+    native.nativeEpoch = 12;
+    expect(transport.available, isFalse);
+    expect(native.sent, isEmpty);
+  });
+
   test('send size and session epoch are checked before native submission', () {
-    final native = _FakeFfi();
+    final native = _FakeFfi()..nativeEpoch = 11;
     var epoch = 11;
     final transport = FfiLiveLocationTransport(
       native,
@@ -85,6 +102,12 @@ final class _FakeFfi extends Tim2ToxFfi {
   _FakeFfi() : super.forTesting();
 
   final events = Queue<List<int>>();
+  int nativeEpoch = 9;
+
+  @override
+  int Function(int) get getSessionEpoch =>
+      (_) => nativeEpoch;
+
   final polled = <(int, int)>[];
   final sent = <(int, int, String, String, String)>[];
 

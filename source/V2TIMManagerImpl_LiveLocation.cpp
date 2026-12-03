@@ -124,7 +124,7 @@ int V2TIMManagerImpl::SendLiveLocation(int64_t epoch, bool group, std::string_vi
     }
     std::lock_guard<std::mutex> pending(live_location_mutex_);
     if (live_location_queue_.Blocks(true, target_id, recipient_id) || !IsRunning() || session.Expired()) return 0;
-    // The iterate lock excludes peer-exit / join callbacks. The recursive Tox
+    // The iterate lock excludes peer-exit / join callbacks. The Tox data
     // lock also excludes direct API mutations between lookup and send. Never
     // hold the Tox lock across a lookup in the manager's C++ caches.
     const ToxDataLock atomic(tox);
@@ -198,8 +198,17 @@ void V2TIMManagerImpl::HandleLiveLocationFriendPacket(uint32_t friend_number, co
     const auto payload = tim2tox::live_location::Unwrap(false, data, length);
     if (payload.empty()) return;
     const auto session = AcquireToxSession();
+    if (!session) return;
     Key key{};
-    if (!session || !tox_friend_get_public_key(session.tox(), friend_number, key.data(), nullptr)) return;
+    {
+        // Tox drops its lock before entering the callback. A direct API call
+        // can delete the friend and reuse the number, but the replacement
+        // cannot have reached an online connection in this iterate callback.
+        Tox* tox = session.tox();
+        const ToxDataLock atomic(tox);
+        if (m_get_friend_connectionstatus(tox->m, friend_number) <= 0 ||
+            get_real_pk(tox->m, friend_number, key.data()) != 0) return;
+    }
     const auto sender = Encode(key);
     std::lock_guard<std::mutex> lock(live_location_mutex_);
     if (IsRunning() && !session.Expired()) live_location_queue_.Packet(false, sender, sender, payload);

@@ -35,8 +35,11 @@ final class FfiLiveLocationTransport implements LiveLocationTransport {
   bool _draining = false;
 
   @override
-  bool get available =>
-      !_closed && _sessionEpoch() > 0 && _ffi.hasLiveLocationTransport;
+  bool get available {
+    if (_closed || !_ffi.hasLiveLocationTransport) return false;
+    final epoch = _sessionEpoch();
+    return epoch > 0 && _ffi.getSessionEpoch(instanceId) == epoch;
+  }
 
   @override
   Stream<LiveLocationPacket> get packets => _packets.stream;

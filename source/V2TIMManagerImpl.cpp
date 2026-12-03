@@ -2295,9 +2295,11 @@ void V2TIMManagerImpl::UnInitSDK() {
     StopBackgroundTasks();
     // First, stop the event thread and wait for it to exit
     // This MUST happen before calling ToxManager::shutdown() to prevent race conditions
-    running_.store(false, std::memory_order_release);
     {
+        // Finish any earlier live-location submission before shutting the
+        // gate. Later FFI sends cannot race the phase change and queue clear.
         std::lock_guard<std::mutex> lock(live_location_mutex_);
+        running_.store(false, std::memory_order_release);
         live_location_queue_.Clear();
     }
     task_cv_.notify_all();  // Wake event thread so it exits promptly
