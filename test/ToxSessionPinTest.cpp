@@ -27,6 +27,7 @@
 #include <atomic>
 #include <fstream>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -62,6 +63,14 @@
 // here would pull in the whole Dart bridge. Stub it, like the other unit tests
 // that link only the static core.
 extern "C++" int64_t GetCurrentInstanceId() { return 0; }
+
+struct ToxManagerSaveTestAccess {
+    static bool IsQuiescing(const ToxManager& manager) {
+        auto state = manager.pin_state_;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        return state->quiescing;
+    }
+};
 
 namespace {
 
@@ -229,13 +238,19 @@ TEST(ToxSessionPinTest, ShutdownDoesNotBlockOnAPinAndThePinStaysUsable) {
 
     // Teardown must complete while the pin is held — it must not wait for the
     // operation (that is the deadlock the refcount design avoids).
-    std::atomic<bool> shutdown_done{false};
+    std::promise<void> shutdown_done;
+    auto completion = shutdown_done.get_future();
     std::thread tearer([&] {
         manager->shutdown();
-        shutdown_done.store(true, std::memory_order_release);
+        shutdown_done.set_value();
     });
+    const auto status = completion.wait_for(std::chrono::seconds(2));
+    if (status != std::future_status::ready) {
+        pin.reset();
+    }
     tearer.join();
-    EXPECT_TRUE(shutdown_done.load(std::memory_order_acquire));
+    ASSERT_EQ(status, std::future_status::ready)
+        << "shutdown waited for an outstanding pin";
 
     for (int i = 0; i < 64; ++i) {
         uint8_t key[TOX_PUBLIC_KEY_SIZE];
@@ -476,20 +491,25 @@ TEST(ToxSessionPinTest, SaveDataWaitsForAnInFlightOperation) {
     std::shared_ptr<Tox> pin = manager->acquireTox();
     ASSERT_NE(pin, nullptr);
 
-    std::atomic<bool> finished{false};
-    std::thread saver([&] {
-        const std::vector<uint8_t> data = manager->getSaveData();
-        EXPECT_FALSE(data.empty());
-        finished.store(true, std::memory_order_release);
-    });
+    std::promise<bool> result;
+    auto saved = result.get_future();
+    std::thread saver([&] { result.set_value(!manager->getSaveData().empty()); });
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    EXPECT_FALSE(finished.load(std::memory_order_acquire))
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool quiescing = false;
+    do {
+        quiescing = ToxManagerSaveTestAccess::IsQuiescing(*manager);
+        if (quiescing || saved.wait_for(std::chrono::milliseconds(1)) == std::future_status::ready) {
+            break;
+        }
+    } while (std::chrono::steady_clock::now() < deadline);
+    EXPECT_TRUE(quiescing) << "the saver never closed the admission gate";
+    EXPECT_EQ(saved.wait_for(std::chrono::seconds(0)), std::future_status::timeout)
         << "the save read the savedata while a mutator was still in flight";
 
     pin.reset();
     saver.join();
-    EXPECT_TRUE(finished.load(std::memory_order_acquire));
+    EXPECT_TRUE(saved.get());
 }
 
 // ... and it must NOT wait for a pin the saving thread holds itself: a profile

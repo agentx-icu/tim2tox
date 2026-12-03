@@ -5,7 +5,8 @@
 
 import 'package:test/test.dart';
 import 'package:tencent_cloud_chat_sdk/native_im/adapter/tim_manager.dart';
-import 'package:tencent_cloud_chat_sdk/enum/V2TimSDKListener.dart';
+import 'package:ffi/ffi.dart';
+import 'package:tim2tox_dart/ffi/tim2tox_ffi.dart';
 import '../test_helper.dart';
 import '../test_fixtures.dart';
 
@@ -25,10 +26,7 @@ void main() {
       await scenario.initAllNodes();
       if (shouldRunVirtual) await VirtualClock.enableForScenario(scenario);
 
-      await Future.wait([
-        alice.login(),
-        bob.login(),
-      ]);
+      await Future.wait([alice.login(), bob.login()]);
       await waitUntil(
         () => alice.loggedIn && bob.loggedIn,
         timeout: const Duration(seconds: 10),
@@ -47,65 +45,81 @@ void main() {
       // Most tests don't need cleanup since they use shared scenario
     });
 
-    test('Connection status monitoring', () async {
-      bool connectionLost = false;
-      bool connectionRestored = false;
+    test(
+      'Friend transport goes offline and reconnects for the same peer',
+      () async {
+        await establishFriendshipVirtual(
+          scenario,
+          alice,
+          bob,
+          timeout: const Duration(seconds: 45),
+        );
+        final aliceHandle = alice.testInstanceHandle!;
+        final bobKey = bob.getPublicKey().toNativeUtf8();
+        final ffi = Tim2ToxFfi.open();
+        final int friendNumber;
+        try {
+          friendNumber = ffi.getFriendNumberByUserIdForInstanceNative(
+            aliceHandle,
+            bobKey,
+          );
+        } finally {
+          malloc.free(bobKey);
+        }
+        expect(friendNumber, greaterThanOrEqualTo(0));
 
-      final listener = V2TimSDKListener(
-        onConnectFailed: (int code, String error) {
-          connectionLost = true;
-          alice.markCallbackReceived('connectionLost');
-        },
-        onConnectSuccess: () {
-          if (connectionLost) {
-            connectionRestored = true;
-            alice.markCallbackReceived('connectionRestored');
-          }
-        },
-      );
+        int connection() =>
+            ffi.getFriendConnectionStatusNative(aliceHandle, friendNumber);
+        await waitUntilWithVirtualPump(
+          scenario,
+          () => connection() > 0,
+          description: 'Alice sees Bob online before the interruption',
+        );
+        final aliceOnly = TestScenario(virtualMode: true)..nodes.add(alice);
+        await waitUntilWithVirtualPump(
+          aliceOnly,
+          () => connection() == 0,
+          timeout: const Duration(seconds: 90),
+          description: 'Alice sees Bob offline while Bob stops iterating',
+          advanceMs: 250,
+        );
+        await waitUntilWithVirtualPump(
+          scenario,
+          () => connection() > 0,
+          timeout: const Duration(seconds: 90),
+          description: 'Alice sees the same Bob reconnect after resuming',
+        );
+      },
+      skip: shouldRunVirtual ? false : 'requires a controllable peer loop',
+      timeout: const Timeout(Duration(seconds: 120)),
+    );
 
-      alice.runWithInstance(
-          () => TIMManager.instance.addSDKListener(listener));
-      expect(
-        alice.runWithInstance(() =>
-            TIMManager.instance.v2TimSDKListenerList.contains(listener)),
-        isTrue,
-        reason: 'SDK listener should be registered on Alice instance',
-      );
+    test(
+      'Reconnection after logout and login',
+      () async {
+        // Logout
+        await alice.logout();
+        expect(alice.loggedIn, isFalse);
 
-      // In local test env we cannot deterministically force disconnect.
-      await pumpTestTick(scenario, advanceMs: 2000, iterationsPerInstance: 1);
-      if (connectionLost) {
-        expect(connectionRestored, isTrue,
-            reason:
-                'When onConnectFailed occurs, a later onConnectSuccess is expected');
-      } else {
-        expect(connectionRestored, isFalse,
-            reason:
-                'onConnectSuccess should not be treated as restore when no prior failure happened');
-      }
+        // Login again
+        await alice.login();
+        expect(alice.loggedIn, isTrue);
+        await configureLocalBootstrapVirtual(scenario);
 
-      alice.runWithInstance(
-          () => TIMManager.instance.removeSDKListener(listener: listener));
-    }, timeout: const Timeout(Duration(seconds: 60)));
+        // Wait for connection to be restored after re-login. The virtual clock
+        // continues across login/logout, so use the virtual variant.
+        await waitForConnectionVirtual(
+          scenario,
+          alice,
+          timeout: const Duration(seconds: 15),
+        );
 
-    test('Reconnection after logout and login', () async {
-      // Logout
-      await alice.logout();
-      expect(alice.loggedIn, isFalse);
-
-      // Login again
-      await alice.login();
-      expect(alice.loggedIn, isTrue);
-
-      // Wait for connection to be restored after re-login. The virtual clock
-      // continues across login/logout, so use the virtual variant.
-      await waitForConnectionVirtual(scenario, alice,
-          timeout: const Duration(seconds: 15));
-
-      final loginUser =
-          alice.runWithInstance(() => TIMManager.instance.getLoginUser());
-      expect(loginUser, equals(alice.userId));
-    }, timeout: const Timeout(Duration(seconds: 60)));
+        final loginUser = alice.runWithInstance(
+          () => TIMManager.instance.getLoginUser(),
+        );
+        expect(loginUser, equals(alice.userId));
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
   });
 }

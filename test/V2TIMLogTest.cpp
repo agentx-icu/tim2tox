@@ -174,7 +174,7 @@ TEST(V2TIMLogTest, LegacyLogMethodsPreserveLevelWithoutCallerData) {
     ASSERT_EQ(sentinel_tox_id.size(), 76U);
     const std::string payload = "native-log-secret-payload";
     const std::string absolute_path =
-        "/Users/bin.gao/chat-uikit/toxee/.slim/worktrees/macos-full-automation/"
+        "/Users/example/workspace/demo-project/"
         "third_party/tim2tox/source/private_payload.cpp";
     const std::string exception_text =
         "std::runtime_error: account bootstrap payload leaked";

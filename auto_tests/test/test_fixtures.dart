@@ -36,6 +36,15 @@ String? resolveTim2ToxLibraryPath() {
     return null;
   }
 
+  final configured = Platform.environment['TIM2TOX_TEST_LIBRARY'];
+  if (configured != null) {
+    final library = File(configured);
+    if (!library.existsSync()) {
+      throw StateError('TIM2TOX_TEST_LIBRARY does not point to a file');
+    }
+    return path.normalize(library.absolute.path);
+  }
+
   final libraryName = switch (Platform.operatingSystem) {
     'macos' => 'libtim2tox_ffi.dylib',
     'linux' => 'libtim2tox_ffi.so',
@@ -744,6 +753,9 @@ Future<FfiChatService> createTestFfiChatService({
   BootstrapService? bootstrapService,
 }) async {
   final prefs = preferencesService ?? MockPreferencesService();
+  if (preferencesService == null) {
+    await prefs.setDownloadsDirectory(path.join(await getTestDataDir(), 'downloads'));
+  }
   final logger = loggerService ?? MockLoggerService();
   final bootstrap = bootstrapService ?? MockBootstrapService();
 
@@ -755,19 +767,14 @@ Future<FfiChatService> createTestFfiChatService({
 }
 
 /// Get a temporary directory for test data.
-/// [subdir] if provided (e.g. 'scenario_file_seek') returns a scenario-specific
+/// [subdir] if provided (e.g. 'scenario_file_cancel') returns a scenario-specific
 /// path so one scenario's teardown does not delete another's files when tests
 /// run interleaved.
 ///
-/// When [subdir] is null the path is suffixed with the current process pid, so
-/// two concurrent runs of the suite (CI matrix, local re-run while another
-/// `flutter test` is still running) don't share `tim2tox_tests/default` and
-/// trample each other's tox profiles / friend lists / known-groups state.
+/// Every directory is namespaced by process, including named scenarios.
 Future<String> getTestDataDir([String? subdir]) async {
   final base = path.join(Directory.systemTemp.path, 'tim2tox_tests');
-  final testDir = subdir != null
-      ? path.join(base, subdir)
-      : path.join(base, 'default-$pid');
+  final testDir = path.join(base, 'pid-$pid', subdir ?? 'default');
   final dir = Directory(testDir);
   if (!await dir.exists()) {
     await dir.create(recursive: true);

@@ -20,12 +20,13 @@ void main() {
     expect(
       compile.exitCode,
       0,
-      reason: 'Missing tim2tox_ffi_send_avatar borrowed-buffer API.\n'
+      reason:
+          'Missing tim2tox_ffi_send_avatar borrowed-buffer API.\n'
           '${compile.stderr}',
     );
   });
 
-  final nativeLibraryAvailable = _builtLibraryFile().existsSync();
+  final nativeLibraryAvailable = resolveTim2ToxLibraryPath() != null;
   group(
     'qTox avatar two-node wire behavior',
     () {
@@ -102,26 +103,14 @@ void main() {
           bobService = FfiChatService(
             preferencesService: bobPreferences,
             loggerService: MockLoggerService(),
-            historyDirectory: path.join(
-              testDataDir,
-              'bob-service',
-              'history',
-            ),
+            historyDirectory: path.join(testDataDir, 'bob-service', 'history'),
             queueFilePath: path.join(
               testDataDir,
               'bob-service',
               'offline_queue.json',
             ),
-            fileRecvPath: path.join(
-              testDataDir,
-              'bob-service',
-              'file_recv',
-            ),
-            avatarsPath: path.join(
-              testDataDir,
-              'bob-service',
-              'avatars',
-            ),
+            fileRecvPath: path.join(testDataDir, 'bob-service', 'file_recv'),
+            avatarsPath: path.join(testDataDir, 'bob-service', 'avatars'),
           );
           bobServiceCreated = true;
           return bobService.tim2toxFfi.getCurrentInstanceId();
@@ -470,7 +459,7 @@ void main() {
     },
     skip: nativeLibraryAvailable
         ? false
-        : 'Generated Tim2Tox native library is unavailable; build_ffi.sh could not download nlohmann/json.',
+        : 'Build Tim2Tox or set TIM2TOX_TEST_LIBRARY to run the wire tests.',
   );
 }
 
@@ -490,18 +479,6 @@ class _QtoxAvatarApi {
         ? _ffi.deleteAvatar(instanceId, peerId)
         : _ffi.sendAvatar(instanceId, peerId, bytes);
   }
-}
-
-File _builtLibraryFile() {
-  final libraryName = switch (Platform.operatingSystem) {
-    'macos' => 'libtim2tox_ffi.dylib',
-    'linux' => 'libtim2tox_ffi.so',
-    'windows' => 'tim2tox_ffi.dll',
-    _ => throw UnsupportedError(
-        'Native scenario is unsupported on ${Platform.operatingSystem}',
-      ),
-  };
-  return File('../build/ffi/$libraryName').absolute;
 }
 
 ProcessResult _compileAvatarCallSite() {
@@ -535,22 +512,21 @@ int main(void) {
 }
 
 Uint8List _avatarBytes(int length, {required int seed}) => Uint8List.fromList(
-      List<int>.generate(length, (index) => (index * 31 + seed) & 0xff),
-    );
+  List<int>.generate(length, (index) => (index * 31 + seed) & 0xff),
+);
 
 Future<void> _waitForAvatarUpdates(
   TestScenario scenario,
   List<String> updates,
   int count,
-) =>
-    waitUntilWithVirtualPump(
-      scenario,
-      () => updates.length >= count,
-      timeout: const Duration(seconds: 90),
-      description: '$count qTox avatar update(s)',
-      advanceMs: 50,
-      iterationsPerInstance: 1,
-    );
+) => waitUntilWithVirtualPump(
+  scenario,
+  () => updates.length >= count,
+  timeout: const Duration(seconds: 90),
+  description: '$count qTox avatar update(s)',
+  advanceMs: 50,
+  iterationsPerInstance: 1,
+);
 
 void _expectNoAvatarHistory(
   TestNode bob,

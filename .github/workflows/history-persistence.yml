@@ -3,14 +3,38 @@ name: History persistence
 on:
   pull_request:
     paths:
+      - 'auto_tests/**'
       - 'dart/**'
       - 'ffi/**'
+      - 'include/**'
+      - 'patches/**'
+      - 'source/**'
+      - 'test/**'
+      - 'third_party/**'
+      - 'tool/apply_sdk_patches.dart'
+      - 'tool/tencent_cloud_chat_sdk.lock.json'
+      - 'tool/test_native.sh'
+      - 'build.sh'
+      - 'build_ffi.sh'
+      - 'CMakeLists.txt'
       - '.github/workflows/history-persistence.yml'
   push:
     branches: [master]
     paths:
+      - 'auto_tests/**'
       - 'dart/**'
       - 'ffi/**'
+      - 'include/**'
+      - 'patches/**'
+      - 'source/**'
+      - 'test/**'
+      - 'third_party/**'
+      - 'tool/apply_sdk_patches.dart'
+      - 'tool/tencent_cloud_chat_sdk.lock.json'
+      - 'tool/test_native.sh'
+      - 'build.sh'
+      - 'build_ffi.sh'
+      - 'CMakeLists.txt'
       - '.github/workflows/history-persistence.yml'
   workflow_dispatch:
 
@@ -63,3 +87,75 @@ jobs:
           test/file_control_contract_test.dart
           test/qtox_avatar_wire_contract_test.dart
           --reporter expanded
+
+  native-and-scenarios:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          channel: stable
+          cache: true
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libsodium-dev libopus-dev libvpx-dev libsqlite3-dev libgtest-dev libconfig-dev ripgrep
+      - name: Build and run native tests
+        run: |
+          cmake -S . -B build/ci-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DTIM2TOX_BUILD_TESTS=ON \
+            -DBUILD_FFI=ON -DBUILD_TOXAV=ON -DMUST_BUILD_TOXAV=ON \
+            -DDHT_BOOTSTRAP=ON -DBOOTSTRAP_DAEMON=ON -DTIM2TOX_ENABLE_TEST_HOOKS=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_CXX_FLAGS='-Wno-error=deprecated-copy -Wno-error=format -include arpa/inet.h'
+          cmake --build build/ci-linux --parallel 4
+          ctest --test-dir build/ci-linux/test --no-tests=error --output-on-failure
+          library="$GITHUB_WORKSPACE/build/ci-linux/ffi/libtim2tox_ffi.so"
+          test -f "$library"
+          echo "TIM2TOX_TEST_LIBRARY=$library" >> "$GITHUB_ENV"
+      - name: Prepare pinned SDK dependencies
+        run: |
+          sdk="$GITHUB_WORKSPACE/../tencent_cloud_chat_sdk"
+          uikit="$GITHUB_WORKSPACE/../chat-uikit-flutter"
+          mkdir -p "$sdk"
+          lock=tool/tencent_cloud_chat_sdk.lock.json
+          archive="$RUNNER_TEMP/tencent_cloud_chat_sdk.tar.gz"
+          curl --fail --location "$(jq -er .archive_url "$lock")" --output "$archive"
+          printf '%s  %s\n' "$(jq -er .sha256 "$lock")" "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$sdk"
+          dart tool/apply_sdk_patches.dart --sdk-dir="$sdk"
+          git init "$uikit"
+          git -C "$uikit" fetch --depth=1 https://github.com/agentx-icu/chat-uikit-flutter.git bae30b7afff852744d9f490b6d3bee00c7ddefc9
+          git -C "$uikit" checkout --detach FETCH_HEAD
+          cat > dart/pubspec_overrides.yaml <<'YAML'
+          dependency_overrides:
+            tencent_cloud_chat_sdk:
+              path: ../../tencent_cloud_chat_sdk
+            tencent_cloud_chat_common:
+              path: ../../chat-uikit-flutter/tencent_cloud_chat_common
+          YAML
+      - name: Run Dart and native FFI regressions
+        working-directory: dart
+        env:
+          TOX_FORCE_TCP_ONLY: '1'
+        run: |
+          flutter pub get
+          flutter test --no-pub --reporter expanded
+      - name: Run protocol scenarios with the pinned native library
+        working-directory: auto_tests
+        env:
+          RUN_VIRTUAL: '1'
+          TIM2TOX_EXPECT_TEST_HOOKS: '1'
+        run: bash run_tests_ordered.sh 1-10 12-14
+      - name: Upload protocol evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tim2tox-protocol-logs
+          path: |
+            auto_tests/test_results_*.log
+            auto_tests/test_summary_*.txt

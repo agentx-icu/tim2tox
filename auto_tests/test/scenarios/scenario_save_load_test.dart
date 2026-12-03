@@ -10,7 +10,6 @@
 
 import 'package:test/test.dart';
 import 'package:tencent_cloud_chat_sdk/native_im/adapter/tim_manager.dart';
-import 'package:tencent_cloud_chat_sdk/native_im/adapter/tim_friendship_manager.dart';
 import '../test_helper.dart';
 import '../test_fixtures.dart';
 
@@ -43,6 +42,9 @@ void main() {
       await node.initSDK(initPath: dataDir);
       await node.login();
 
+      final toxId = node.getToxId();
+      expect(toxId, hasLength(76));
+
       // Logout
       await node.logout();
 
@@ -53,35 +55,14 @@ void main() {
       await node.initSDK(initPath: dataDir);
       await node.login();
 
+      node.clearToxIdCache();
+      expect(node.getToxId(), toxId);
+
       // Verify state is restored.
-      final loginUser =
-          node.runWithInstance(() => TIMManager.instance.getLoginUser());
+      final loginUser = node.runWithInstance(
+        () => TIMManager.instance.getLoginUser(),
+      );
       expect(loginUser, equals(node.userId));
-    }, timeout: const Timeout(Duration(seconds: 60)));
-
-    test('Friend list persistence', () async {
-      final dataDir = await testDir;
-
-      await node.initSDK(initPath: dataDir);
-      await node.login();
-
-      // Get friend list (per-instance; use node context)
-      final friendListResult = await node.runWithInstanceAsync(() async =>
-          TIMFriendshipManager.instance.getFriendList());
-      expect(friendListResult.code, equals(0));
-
-      // Save state (logout/uninit)
-      await node.logout();
-      await node.unInitSDK();
-
-      // Reload state
-      await node.initSDK(initPath: dataDir);
-      await node.login();
-
-      // Verify friend list is still accessible (per-instance; use node context)
-      final friendListResult2 = await node.runWithInstanceAsync(() async =>
-          TIMFriendshipManager.instance.getFriendList());
-      expect(friendListResult2.code, equals(0));
     }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }
